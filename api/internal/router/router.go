@@ -63,7 +63,8 @@ func New(cfg *config.Config) *echo.Echo {
 	admin.POST("/cleanup", handler.CleanupAdminInstances)
 	admin.GET("/stats", handler.AdminStats)
 
-	internal := e.Group("/internal")
+	
+	internal := e.Group("/internal", appmiddleware.InternalToken(cfg.InternalAPIToken))
 	internalInstances := internal.Group("/instances")
 	internalInstances.POST("/:id/credentials", handler.RegisterInstanceCredentials)
 
