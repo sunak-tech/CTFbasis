@@ -1,17 +1,12 @@
-FROM python:3.12-slim
-
+FROM golang:1.24-alpine AS builder
 WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /ctfbasis ./cmd/server
 
-# 依存ライブラリのインストール
-COPY pyproject.toml ./
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -e .
-
-COPY app/ ./app/
-
-# 非rootユーザー
-RUN useradd -m -u 1000 api
-USER api
-
-EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+FROM scratch
+COPY --from=builder /ctfbasis /ctfbasis
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+EXPOSE 8080
+ENTRYPOINT ["/ctfbasis"]
