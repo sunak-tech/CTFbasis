@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -80,6 +81,16 @@ func Load() (*Config, error) {
 
 		Port: getEnv("PORT", "8080"),
 	}
+	
+	 if !cfg.Debug {
+        if cfg.JWTSecret == "changeme" {
+            return nil, fmt.Errorf("JWT_SECRET must be changed from default in production (set DEBUG=true to bypass)")
+        }
+        if cfg.InternalAPIToken == "changeme" {
+            return nil, fmt.Errorf("INTERNAL_API_TOKEN must be changed from default in production")
+        }
+    }
+
 
 	return cfg, nil
 }
