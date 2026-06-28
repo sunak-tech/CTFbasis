@@ -1,0 +1,120 @@
+# SSH権限昇格インスタンス テンプレート
+# 変数: USER_ID, CHALL_ID, IMAGE, NODE_PORT, EXPIRES_AT
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inst-{{ USER_ID }}-{{ CHALL_ID }}
+  labels:
+    ctf/type: per-user-ssh
+    ctf/user: "{{ USER_ID }}"
+    ctf/challenge: "{{ CHALL_ID }}"
+    ctf/expires-at: "{{ EXPIRES_AT }}"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ssh-init
+  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+data:
+  entrypoint.sh: |
+    #!/bin/sh
+    # ランダムパスワード生成
+    PASSWORD=$(tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c 16)
+    echo "ctf:${PASSWORD}" | chpasswd
+    # 認証情報を API に通知
+    curl -s -X POST "http://challenge-api.ctf-system.svc.cluster.local/internal/instances/${INSTANCE_ID}/credentials" \
+      -H "Content-Type: application/json" \
+      -H "X-Internal-Token: ${INTERNAL_API_TOKEN}" \
+      -d "{\"password\": \"${PASSWORD}\"}"
+    exec /usr/sbin/sshd -D -e
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: challenge
+  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: challenge
+  template:
+    metadata:
+      labels:
+        app: challenge
+    spec:
+      containers:
+      - name: ssh-challenge
+        image: {{ IMAGE }}
+        ports:
+        - containerPort: 22
+        env:
+        - name: INSTANCE_ID
+          value: "inst-{{ USER_ID }}-{{ CHALL_ID }}"
+        - name: INTERNAL_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: internal-api-token
+              key: token
+        command: ["/bin/sh", "/entrypoint.sh"]
+        volumeMounts:
+        - name: init-script
+          mountPath: /entrypoint.sh
+          subPath: entrypoint.sh
+        resources:
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+      volumes:
+      - name: init-script
+        configMap:
+          name: ssh-init
+          defaultMode: 0755
+      automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: challenge
+  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+spec:
+  type: NodePort
+  selector:
+    app: challenge
+  ports:
+  - port: 22
+    targetPort: 22
+    nodePort: {{ NODE_PORT }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate
+  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - ports:
+    - port: 22
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - port: 53
+      protocol: UDP
+    # API への認証情報通知のみ許可
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ctf-system
+    ports:
+    - port: 8000

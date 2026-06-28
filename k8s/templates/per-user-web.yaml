@@ -1,0 +1,92 @@
+# 専用Webインスタンス テンプレート
+# Backend API が Jinja2 等でレンダリングして apply する
+# 変数: INSTANCE_ID, USER_ID, CHALL_ID, IMAGE, INTERNAL_PORT, BASE_DOMAIN, EXPIRES_AT
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inst-{{ USER_ID }}-{{ CHALL_ID }}
+  labels:
+    ctf/type: per-user-web
+    ctf/user: "{{ USER_ID }}"
+    ctf/challenge: "{{ CHALL_ID }}"
+    ctf/expires-at: "{{ EXPIRES_AT }}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: challenge
+  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: challenge
+  template:
+    metadata:
+      labels:
+        app: challenge
+    spec:
+      containers:
+      - name: app
+        image: {{ IMAGE }}
+        ports:
+        - containerPort: {{ INTERNAL_PORT }}
+        resources:
+          limits:
+            cpu: "500m"
+            memory: "256Mi"
+          requests:
+            cpu: "100m"
+            memory: "64Mi"
+      automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: challenge
+  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+spec:
+  selector:
+    app: challenge
+  ports:
+  - port: 80
+    targetPort: {{ INTERNAL_PORT }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: challenge
+  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+spec:
+  entryPoints: [web, websecure]
+  routes:
+  - match: Host(`inst-{{ INSTANCE_ID }}.{{ BASE_DOMAIN }}`)
+    kind: Rule
+    services:
+    - name: challenge
+      port: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate
+  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - port: 53
+      protocol: UDP

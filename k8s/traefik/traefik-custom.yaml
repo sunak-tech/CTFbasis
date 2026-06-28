@@ -1,0 +1,32 @@
+# k3s 内蔵 Traefik を HelmChartConfig でカスタマイズする
+# NOTE: traefik.yaml を直接編集してはいけない
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    # TCP entrypoints for Pwn challenges
+    ports:
+      pwn-tcp:
+        port: 30000
+        protocol: TCP
+        expose:
+          default: true
+      ssh-dynamic:
+        port: 32000
+        protocol: TCP
+        expose:
+          default: true
+    # Let's Encrypt (cert-manager 導入後に有効化)
+    # certResolvers:
+    #   letsencrypt:
+    #     acme:
+    #       email: admin@example.com
+    #       storage: /data/acme.json
+    #       dnsChallenge:
+    #         provider: cloudflare
+    additionalArguments:
+      - "--log.level=INFO"
+      - "--accesslog=true"
