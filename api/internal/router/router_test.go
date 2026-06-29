@@ -13,7 +13,7 @@ func TestHealthRoute(t *testing.T) {
 		AllowedOrigins: []string{"http://localhost:5173"},
 		JWTSecret:      "test-secret",
 		JWTAlgorithm:   "HS256",
-	})
+	}, nil) // DB は /health では不要なので nil を渡す
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -26,21 +26,5 @@ func TestHealthRoute(t *testing.T) {
 	expectedBody := "{\"status\":\"ok\"}\n"
 	if rec.Body.String() != expectedBody {
 		t.Fatalf("expected body %q, got %q", expectedBody, rec.Body.String())
-	}
-}
-
-func TestAuthLoginStubRoute(t *testing.T) {
-	e := New(&config.Config{
-		AllowedOrigins: []string{"http://localhost:5173"},
-		JWTSecret:      "test-secret",
-		JWTAlgorithm:   "HS256",
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("expected status %d, got %d", http.StatusNotImplemented, rec.Code)
 	}
 }
