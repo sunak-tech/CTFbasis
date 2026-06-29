@@ -6,16 +6,18 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/sunak-tech/CTFbasis/api/internal/config"
+	"github.com/sunak-tech/CTFbasis/api/internal/db"
 	"github.com/sunak-tech/CTFbasis/api/internal/handler"
 	appmiddleware "github.com/sunak-tech/CTFbasis/api/internal/middleware"
 )
 
-func New(cfg *config.Config) *echo.Echo {
+func New(cfg *config.Config, d *db.DB) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HTTPErrorHandler = func(err error, c echo.Context) {
 		e.DefaultHTTPErrorHandler(err, c)
 	}
+	 h := handler.New(d, cfg)  
 
 	e.Use(middleware.Recover())
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
@@ -39,7 +41,8 @@ func New(cfg *config.Config) *echo.Echo {
 	auth := api.Group("/auth")
 	auth.POST("/login", handler.Login)
 	auth.POST("/refresh", handler.Refresh)
-
+	authGroup.POST("/login", h.Login)
+    authGroup.POST("/refresh", h.Refresh)
 	protected := api.Group("", appmiddleware.JWT(cfg.JWTSecret, cfg.JWTAlgorithm))
 
 	challenges := protected.Group("/challenges")

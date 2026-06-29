@@ -1,10 +1,10 @@
 package handler
 
 import (
-    "net/http"
+	"net/http"
 
-    "github.com/labstack/echo/v4"
-    "github.com/sunak-tech/CTFbasis/api/internal/auth"
+	"github.com/labstack/echo/v4"
+	"github.com/sunak-tech/CTFbasis/api/internal/auth"
 )
 
 type loginRequest struct {
