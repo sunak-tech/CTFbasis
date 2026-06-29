@@ -8,10 +8,10 @@
 | DB | PostgreSQL | sqlc + pgx/v5 でタイプセーフなクエリ |
 | クエリ生成 | sqlc | `api/db/sqlc/` 以下に生成コード |
 | マイグレーション | goose | `api/db/migrations/` |
-| ルーティング/TLS | Traefik v3 | Docker labels で動的ルート更新 |
-| コンテナランタイム | Docker (standalone / Swarm) | チャレンジインスタンスの管理 |
+| ルーティング/TLS | Traefik v3 | k3s 内蔵の Ingress / TCP ルート |
+| コンテナランタイム | Docker / Kubernetes | チャレンジインスタンスの管理 |
 | プライベートレジストリ | Distribution (registry:2) | 問題作成者がイメージをpushする先 |
-| フロントエンド | SvelteKit | 管理パネル・問題作成者UI |
+| フロントエンド | 未実装 | 管理パネル・問題作成者UI は設計対象 |
 
 ## 全体構成
 
@@ -19,11 +19,9 @@
 [ CTFd VM ]
      |  Webhook / API call
      v
+```
 [ Challenge Infra VM ]
      |
-     +--[ Traefik (port 80/443/30000-31000) ]
-     |       |  HTTP/TCP ルーティング
-     |       v
      +--[ Backend API (Go/Echo) ]
      |       |
      |       +--[ PostgreSQL ]        状態管理
@@ -67,11 +65,16 @@ CTFbasis/
 │       ├── handler/        Echo ハンドラ
 │       ├── middleware/     JWT 検証・InternalToken
 │       └── router/         ルート定義
-├── frontend/               SvelteKit 管理パネル
 ├── docs/                   ドキュメント
-└── docker-compose.yml      ローカル開発用
+└── scripts/                k3d / k3s / manifests の操作スクリプト
 
 ```
+
+## 実装メモ
+
+- 認証は JWT (HS256) の login / refresh まで実装済みです。
+- チャレンジ、インスタンス、管理系 API はルーティングだけ先に切ってあり、ハンドラ本体は TODO です。
+- runtime は `docker` と `k8s` の interface はありますが、実処理は未実装です。
 
 ## 認証
 

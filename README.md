@@ -4,8 +4,9 @@
 
 ## 概要
 
-CTFd とは独立した、チャレンジ配布・インスタンス管理専用の Web システムです。
-問題作成者は GUI からチャレンジを登録し、Docker イメージまたは Compose 定義を投入するだけで、公開用リンクや接続先が自動生成されます。
+CTFd とは独立した、チャレンジ配布・インスタンス管理専用の基盤です。
+現状は Go のバックエンド、PostgreSQL、Traefik、k3s/k3d 周辺の構成が中心で、チャレンジ CRUD やインスタンス起動の本体はまだ実装途中です。
+問題作成者向けの Web GUI は設計対象ですが、このリポジトリではまだ完成していません。
 
 ## 対応チャレンジタイプ
 
@@ -19,11 +20,11 @@ CTFd とは独立した、チャレンジ配布・インスタンス管理専用
 
 ## 技術スタック
 
-- **Runtime**: k3s (Kubernetes)
+- **Runtime**: k3s / k3d (Kubernetes)
 - **Ingress / Reverse Proxy**: Traefik (k3s 内蔵)
-- **Backend API**: FastAPI (Python)
-- **Frontend**: SvelteKit
+- **Backend API**: Go + Echo v4
 - **DB**: PostgreSQL
+- **DB Access**: sqlc + pgx/v5
 - **Cache / Queue**: Redis
 - **Image Registry**: registry:2 (Private)
 - **Local Dev**: k3d
@@ -37,8 +38,10 @@ CTFbasis/
 │   ├── shared/             # 共通インスタンス (Web共通, Pwn)
 │   ├── traefik/            # HelmChartConfig によるカスタマイズ
 │   └── templates/          # 専用インスタンス生成用 YAML テンプレート
-├── api/                    # Backend API (FastAPI)
-├── frontend/               # Web UI (SvelteKit)
+├── api/                    # Backend API (Go/Echo)
+│   ├── cmd/server/         # エントリーポイント
+│   ├── db/                 # migration / queries / sqlc 生成コード
+│   └── internal/           # auth / config / db / handler / middleware / router / runtime
 ├── challenge-base-images/  # チャレンジ用ベースイメージ
 │   ├── web-base/
 │   ├── pwn-base/
@@ -46,6 +49,12 @@ CTFbasis/
 ├── scripts/                # セットアップ・運用スクリプト
 └── docs/                   # 設計ドキュメント
 ```
+
+## 現在の実装状況
+
+- `/api/auth/login` と `/api/auth/refresh` は実装済みです。
+- `/api/challenges` / `/api/instances` / `/api/admin` の主要ハンドラはまだ TODO です。
+- Docker / Kubernetes の runtime driver は interface と雛形だけがあり、実処理は未実装です。
 
 ## セットアップ
 
