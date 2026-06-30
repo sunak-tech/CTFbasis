@@ -1,23 +1,37 @@
 package handler
 
-import "github.com/labstack/echo/v4"
+import (
+	"net/http"
 
-func ListAdminInstances(c echo.Context) error {
-	// TODO: GET /api/admin/instances で全インスタンス一覧を返す。
-	return echo.ErrNotImplemented
+	"github.com/labstack/echo/v4"
+)
+
+// TODO: ListAdminInstances を実装する (GET /api/admin/instances)
+// 全インスタンス一覧を返す（admin ロールのみ）
+func (h *Handler) ListAdminInstances(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
 
-func ListAdminUsers(c echo.Context) error {
-	// TODO: GET /api/admin/users でユーザー一覧を返す。
-	return echo.ErrNotImplemented
+// TODO: ListAdminUsers を実装する (GET /api/admin/users)
+// 全ユーザー一覧を返す（admin ロールのみ）
+func (h *Handler) ListAdminUsers(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
 
-func CleanupAdminInstances(c echo.Context) error {
-	// TODO: POST /api/admin/cleanup で期限切れインスタンスを強制 cleanup する。
-	return echo.ErrNotImplemented
+// TODO: CleanupAdminInstances を実装する (POST /api/admin/cleanup)
+// TTL 切れインスタンスを一括削除する（admin ロールのみ）
+func (h *Handler) CleanupAdminInstances(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
 
-func AdminStats(c echo.Context) error {
-	// TODO: GET /api/admin/stats でリソース使用状況を返す。
-	return echo.ErrNotImplemented
+// TODO: AdminStats を実装する (GET /api/admin/stats)
+// インスタンス数・チャレンジ数などの統計を返す（admin ロールのみ）
+func (h *Handler) AdminStats(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
+}
+
+// TODO: RegisterInstanceCredentials を実装する (POST /internal/instances/:id/credentials)
+// SSH チャレンジ用の認証情報を DB に登録する（内部API）
+func (h *Handler) RegisterInstanceCredentials(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }

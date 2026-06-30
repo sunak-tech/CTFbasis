@@ -1,6 +1,7 @@
 package router
 
 import (
+	"log"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
@@ -9,9 +10,22 @@ import (
 	"github.com/sunak-tech/CTFbasis/api/internal/db"
 	"github.com/sunak-tech/CTFbasis/api/internal/handler"
 	appmiddleware "github.com/sunak-tech/CTFbasis/api/internal/middleware"
+	k8sdriver "github.com/sunak-tech/CTFbasis/api/internal/runtime/k8s"
+	"github.com/sunak-tech/CTFbasis/api/internal/service"
 )
 
 func New(cfg *config.Config, d *db.DB) *echo.Echo {
+	// --- Runtime Driver 初期化 ---
+	driver, err := k8sdriver.New(cfg)
+	if err != nil {
+		// TODO: Docker driver フォールバックをここに追加する
+		log.Fatalf("failed to initialize k8s runtime driver: %v", err)
+	}
+
+	// --- ChallengeService 初期化 ---
+	cs := service.NewChallengeService(d, driver, cfg)
+
+	// --- Echo セットアップ ---
 	e := echo.New()
 	e.HideBanner = true
 	e.HTTPErrorHandler = func(err error, c echo.Context) {
@@ -34,7 +48,7 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 		AllowHeaders: []string{"*"},
 	}))
 
-	h := handler.New(d, cfg)
+	h := handler.New(d, cfg, cs)
 
 	e.GET("/health", handler.Health)
 
@@ -48,31 +62,39 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 	// JWT 保護エンドポイント
 	protected := api.Group("", appmiddleware.JWT(cfg.JWTSecret, cfg.JWTAlgorithm))
 
+	// challenges
+	// TODO: UpdateChallenge (PATCH /:id) を実装する
+	// TODO: DeleteChallenge (DELETE /:id) を実装する
 	challenges := protected.Group("/challenges")
-	challenges.GET("", handler.ListChallenges)
-	challenges.POST("", handler.CreateChallenge)
-	challenges.GET("/:id", handler.GetChallenge)
-	challenges.PATCH("/:id", handler.UpdateChallenge)
-	challenges.DELETE("/:id", handler.DeleteChallenge)
-	challenges.POST("/:id/publish", handler.PublishChallenge)
-	challenges.POST("/:id/artifact", handler.UploadChallengeArtifact)
-	challenges.POST("/:id/instances", handler.SpawnInstance)
+	challenges.GET("", h.ListChallenges)
+	challenges.POST("", h.CreateChallenge)
+	challenges.GET("/:id", h.GetChallenge)
+	challenges.PATCH("/:id", h.UpdateChallenge)
+	challenges.DELETE("/:id", h.DeleteChallenge)
+	challenges.POST("/:id/publish", h.PublishChallenge)
+	challenges.POST("/:id/artifact", h.UploadChallengeArtifact)
+	challenges.POST("/:id/instances", h.SpawnInstance) // TODO: SpawnInstance を実装する
 
+	// instances
+	// TODO: GetInstance / RestartInstance / DestroyInstance を実装する
 	instances := protected.Group("/instances")
-	instances.GET("/:id", handler.GetInstance)
-	instances.POST("/:id/restart", handler.RestartInstance)
-	instances.DELETE("/:id", handler.DestroyInstance)
+	instances.GET("/:id", h.GetInstance)
+	instances.POST("/:id/restart", h.RestartInstance)
+	instances.DELETE("/:id", h.DestroyInstance)
 
+	// admin
+	// TODO: ListAdminInstances / ListAdminUsers / CleanupAdminInstances / AdminStats を実装する
 	admin := protected.Group("/admin")
-	admin.GET("/instances", handler.ListAdminInstances)
-	admin.GET("/users", handler.ListAdminUsers)
-	admin.POST("/cleanup", handler.CleanupAdminInstances)
-	admin.GET("/stats", handler.AdminStats)
+	admin.GET("/instances", h.ListAdminInstances)
+	admin.GET("/users", h.ListAdminUsers)
+	admin.POST("/cleanup", h.CleanupAdminInstances)
+	admin.GET("/stats", h.AdminStats)
 
-	// 内部API（JWT ではなく InternalToken で保護）
+	// 内部API（InternalToken で保護）
+	// TODO: RegisterInstanceCredentials を実装する
 	internal := e.Group("/internal", appmiddleware.InternalToken(cfg.InternalAPIToken))
 	internalInstances := internal.Group("/instances")
-	internalInstances.POST("/:id/credentials", handler.RegisterInstanceCredentials)
+	internalInstances.POST("/:id/credentials", h.RegisterInstanceCredentials)
 
 	return e
 }
