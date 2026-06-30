@@ -2,10 +2,21 @@ package runtime
 
 import "context"
 
+type ChallengeType string
+
+const (
+	TypeWebShared  ChallengeType = "web-shared"
+	TypeWebPerUser ChallengeType = "web-per-user"
+	TypePwn        ChallengeType = "pwn"
+	TypeSSH        ChallengeType = "ssh"
+	TypeBoot2Root  ChallengeType = "boot2root"
+)
+
 type SpawnRequest struct {
 	InstanceID     string
 	UserID         string
 	ChallengeID    string
+	ChallengeType  ChallengeType
 	Image          string
 	InternalPort   int
 	TTLSeconds     int
