@@ -1,38 +1,124 @@
 package handler
 
-import "github.com/labstack/echo/v4"
+import (
+	"log/slog"
+	"net/http"
+	"strconv"
 
-func ListChallenges(c echo.Context) error {
-	// TODO: GET /api/challenges でチャレンジ一覧（player）を返す。
-	return echo.ErrNotImplemented
+	"github.com/labstack/echo/v4"
+	"github.com/sunak-tech/CTFbasis/api/internal/middleware"
+	"github.com/sunak-tech/CTFbasis/api/internal/service"
+)
+
+
+
+
+
+func (h *Handler) ListChallenges(c echo.Context) error {
+	challenges, err := h.DB.Queries.ListPublishedChallenges(c.Request().Context())
+	if err != nil {
+		slog.Error("ListChallenges: db error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list challenges")
+	}
+	return c.JSON(http.StatusOK, challenges)
 }
 
-func CreateChallenge(c echo.Context) error {
-	// TODO: POST /api/challenges でチャレンジ登録（author）を行う。
-	return echo.ErrNotImplemented
+func (h *Handler) GetChallenge(c echo.Context) error {
+	id := c.Param("id")
+	role, _ := c.Get(middleware.CtxRole).(string)
+
+	challengeUUID, err := parseUUID(id)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid challenge id")
+	}
+
+	challenge, err := h.DB.Queries.GetChallenge(c.Request().Context(), challengeUUID)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusNotFound, "challenge not found")
+	}
+
+	if !challenge.Published && role != "admin" {
+		return echo.NewHTTPError(http.StatusNotFound, "challenge not found")
+	}
+
+	return c.JSON(http.StatusOK, challenge)
 }
 
-func GetChallenge(c echo.Context) error {
-	// TODO: GET /api/challenges/:id でチャレンジ詳細を返す。
-	return echo.ErrNotImplemented
+func (h *Handler) CreateChallenge(c echo.Context) error {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
+
+	var req service.CreateChallengeRequest
+	if err := c.Bind(&req); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
+	}
+	if req.Title == "" || req.Type == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "title and type are required")
+	}
+
+	challenge, err := h.ChallengeService.CreateChallenge(c.Request().Context(), userID, req)
+	if err != nil {
+		slog.Error("CreateChallenge: service error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create challenge")
+	}
+
+	return c.JSON(http.StatusCreated, challenge)
 }
 
-func UpdateChallenge(c echo.Context) error {
-	// TODO: PATCH /api/challenges/:id でチャレンジ更新（author）を行う。
-	return echo.ErrNotImplemented
+func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
+
+	challengeID := c.Param("id")
+
+	portStr := c.FormValue("internal_port")
+	if portStr == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "internal_port is required")
+	}
+	internalPort, err := strconv.Atoi(portStr)
+	if err != nil || internalPort <= 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid internal_port")
+	}
+
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "file is required")
+	}
+	file, err := fileHeader.Open()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to open uploaded file")
+	}
+	defer file.Close()
+
+	challenge, err := h.ChallengeService.UploadArtifact(c.Request().Context(), challengeID, userID, file, internalPort)
+	if err != nil {
+		slog.Error("UploadChallengeArtifact: service error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to upload artifact")
+	}
+
+	return c.JSON(http.StatusOK, challenge)
 }
 
-func DeleteChallenge(c echo.Context) error {
-	// TODO: DELETE /api/challenges/:id でチャレンジ削除（admin）を行う。
-	return echo.ErrNotImplemented
-}
+func (h *Handler) PublishChallenge(c echo.Context) error {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
 
-func PublishChallenge(c echo.Context) error {
-	// TODO: POST /api/challenges/:id/publish でチャレンジ公開（author）を行う。
-	return echo.ErrNotImplemented
-}
+	challengeID := c.Param("id")
 
-func UploadChallengeArtifact(c echo.Context) error {
-	// TODO: POST /api/challenges/:id/artifact でイメージ・Compose をアップロードする。
-	return echo.ErrNotImplemented
+	challenge, err := h.ChallengeService.PublishChallenge(c.Request().Context(), challengeID, userID)
+	if err != nil {
+		if err.Error() == "challenge image is not configured" {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		slog.Error("PublishChallenge: service error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to publish challenge")
+	}
+
+	return c.JSON(http.StatusOK, challenge)
 }
