@@ -1,7 +1,7 @@
 package router
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
@@ -19,7 +19,9 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 	driver, err := k8sdriver.New(cfg)
 	if err != nil {
 		// TODO: Docker driver フォールバックをここに追加する
-		log.Fatalf("failed to initialize k8s runtime driver: %v", err)
+		// k8s に繋がらない環境でも起動できるよう nil のまま続行
+		slog.Warn("k8s runtime driver unavailable, SpawnInstance will return 503", "err", err)
+		driver = nil
 	}
 
 	// --- ChallengeService 初期化 ---
@@ -63,8 +65,6 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 	protected := api.Group("", appmiddleware.JWT(cfg.JWTSecret, cfg.JWTAlgorithm))
 
 	// challenges
-	// TODO: UpdateChallenge (PATCH /:id) を実装する
-	// TODO: DeleteChallenge (DELETE /:id) を実装する
 	challenges := protected.Group("/challenges")
 	challenges.GET("", h.ListChallenges)
 	challenges.POST("", h.CreateChallenge)
