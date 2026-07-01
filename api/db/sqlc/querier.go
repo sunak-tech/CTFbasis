@@ -37,7 +37,7 @@ type Querier interface {
 	ReleasePort(ctx context.Context, instanceID uuid.UUID) error
 	UnpublishChallenge(ctx context.Context, id uuid.UUID) (Challenge, error)
 	UpdateChallengeArtifact(ctx context.Context, arg UpdateChallengeArtifactParams) (Challenge, error)
-	UpdateChallengeResources(ctx context.Context, arg UpdateChallengeResourcesParams) (Challenge, error)
+	UpdateChallengeMetadata(ctx context.Context, arg UpdateChallengeMetadataParams) (Challenge, error)
 	UpdateInstanceConnection(ctx context.Context, arg UpdateInstanceConnectionParams) (Instance, error)
 	UpdateInstancePhase(ctx context.Context, arg UpdateInstancePhaseParams) (Instance, error)
 	UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) (User, error)

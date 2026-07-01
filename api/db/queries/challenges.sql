@@ -21,9 +21,9 @@ SET image = $2, internal_port = $3, compose_hash = $4, updated_at = NOW()
 WHERE id = $1
 RETURNING *;
 
--- name: UpdateChallengeResources :one
+-- name: UpdateChallengeMetadata :one
 UPDATE challenges
-SET resource_cpu = $2, resource_memory = $3, ttl_seconds = $4, updated_at = NOW()
+SET title = $2, resource_cpu = $3, resource_memory = $4, ttl_seconds = $5, updated_at = NOW()
 WHERE id = $1
 RETURNING *;
 
