@@ -330,23 +330,25 @@ func (q *Queries) UpdateChallengeArtifact(ctx context.Context, arg UpdateChallen
 	return i, err
 }
 
-const updateChallengeResources = `-- name: UpdateChallengeResources :one
+const updateChallengeMetadata = `-- name: UpdateChallengeMetadata :one
 UPDATE challenges
-SET resource_cpu = $2, resource_memory = $3, ttl_seconds = $4, updated_at = NOW()
+SET title = $2, resource_cpu = $3, resource_memory = $4, ttl_seconds = $5, updated_at = NOW()
 WHERE id = $1
 RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at
 `
 
-type UpdateChallengeResourcesParams struct {
+type UpdateChallengeMetadataParams struct {
 	ID             uuid.UUID `json:"id"`
+	Title          string    `json:"title"`
 	ResourceCpu    string    `json:"resource_cpu"`
 	ResourceMemory string    `json:"resource_memory"`
 	TtlSeconds     int32     `json:"ttl_seconds"`
 }
 
-func (q *Queries) UpdateChallengeResources(ctx context.Context, arg UpdateChallengeResourcesParams) (Challenge, error) {
-	row := q.db.QueryRowContext(ctx, updateChallengeResources,
+func (q *Queries) UpdateChallengeMetadata(ctx context.Context, arg UpdateChallengeMetadataParams) (Challenge, error) {
+	row := q.db.QueryRowContext(ctx, updateChallengeMetadata,
 		arg.ID,
+		arg.Title,
 		arg.ResourceCpu,
 		arg.ResourceMemory,
 		arg.TtlSeconds,
