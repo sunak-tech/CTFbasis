@@ -18,7 +18,7 @@ import (
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/client"
 	"github.com/google/uuid"
-	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc" //パッケージ名がsqlchgenだったのでエイリアスをsqlcにして対応
+	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
 	"github.com/sunak-tech/CTFbasis/api/internal/config"
 	"github.com/sunak-tech/CTFbasis/api/internal/db"
 	"github.com/sunak-tech/CTFbasis/api/internal/runtime"
@@ -30,6 +30,13 @@ type CreateChallengeRequest struct {
 	Category    string `json:"category"`
 	Difficulty  string `json:"difficulty"`
 	Type        string `json:"type"`
+}
+
+type UpdateChallengeRequest struct {
+	Title          string `json:"title"`
+	ResourceCPU    string `json:"resource_cpu"`
+	ResourceMemory string `json:"resource_memory"`
+	TTLSeconds     int32  `json:"ttl_seconds"`
 }
 
 type ChallengeService struct {
@@ -56,6 +63,55 @@ func (s *ChallengeService) CreateChallenge(ctx context.Context, userID string, r
 		AuthorID:    authorID,
 		Type:        req.Type,
 	})
+}
+
+func (s *ChallengeService) UpdateChallenge(ctx context.Context, challengeID string, userID string, req UpdateChallengeRequest) (sqlc.Challenge, error) {
+	challengeUUID, err := uuid.Parse(challengeID)
+	if err != nil {
+		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
+	}
+
+	// 現在の値を取得して、空フィールドはそのまま維持する
+	current, err := s.db.Queries.GetChallenge(ctx, challengeUUID)
+	if err != nil {
+		return sqlc.Challenge{}, fmt.Errorf("challenge not found: %w", err)
+	}
+
+	title := current.Title
+	if req.Title != "" {
+		title = req.Title
+	}
+	cpu := current.ResourceCpu
+	if req.ResourceCPU != "" {
+		cpu = req.ResourceCPU
+	}
+	memory := current.ResourceMemory
+	if req.ResourceMemory != "" {
+		memory = req.ResourceMemory
+	}
+	ttl := current.TtlSeconds
+	if req.TTLSeconds > 0 {
+		ttl = req.TTLSeconds
+	}
+
+	return s.db.Queries.UpdateChallengeMetadata(ctx, sqlc.UpdateChallengeMetadataParams{
+		ID:             challengeUUID,
+		Title:          title,
+		ResourceCpu:    cpu,
+		ResourceMemory: memory,
+		TtlSeconds:     ttl,
+	})
+}
+
+func (s *ChallengeService) DeleteChallenge(ctx context.Context, challengeID string, userID string) error {
+	challengeUUID, err := uuid.Parse(challengeID)
+	if err != nil {
+		return fmt.Errorf("parse challenge id: %w", err)
+	}
+	// NOTE: instances テーブルが ON DELETE RESTRICT のため、
+	// 稼働中インスタンスが残っている場合は DB 側でエラーになる。
+	// フェーズ2でインスタンス削除処理を実装したら、ここで先に全インスタンスを削除する。
+	return s.db.Queries.DeleteChallenge(ctx, challengeUUID)
 }
 
 func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID string, userID string, tarball io.Reader, internalPort int) (sqlc.Challenge, error) {

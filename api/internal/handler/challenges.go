@@ -63,6 +63,44 @@ func (h *Handler) CreateChallenge(c echo.Context) error {
 	return c.JSON(http.StatusCreated, challenge)
 }
 
+func (h *Handler) UpdateChallenge(c echo.Context) error {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
+
+	challengeID := c.Param("id")
+
+	var req service.UpdateChallengeRequest
+	if err := c.Bind(&req); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
+	}
+
+	challenge, err := h.ChallengeService.UpdateChallenge(c.Request().Context(), challengeID, userID, req)
+	if err != nil {
+		slog.Error("UpdateChallenge: service error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update challenge")
+	}
+
+	return c.JSON(http.StatusOK, challenge)
+}
+
+func (h *Handler) DeleteChallenge(c echo.Context) error {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
+
+	challengeID := c.Param("id")
+
+	if err := h.ChallengeService.DeleteChallenge(c.Request().Context(), challengeID, userID); err != nil {
+		slog.Error("DeleteChallenge: service error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete challenge")
+	}
+
+	return c.NoContent(http.StatusNoContent)
+}
+
 func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 	userID, ok := c.Get(middleware.CtxUserID).(string)
 	if !ok || userID == "" {
@@ -117,16 +155,4 @@ func (h *Handler) PublishChallenge(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, challenge)
-}
-
-// TODO: UpdateChallenge を実装する (PATCH /api/challenges/:id)
-// タイトル・説明・難易度などのメタデータを更新する（author 本人 or admin のみ）
-func (h *Handler) UpdateChallenge(c echo.Context) error {
-	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
-}
-
-// TODO: DeleteChallenge を実装する (DELETE /api/challenges/:id)
-// チャレンジと関連インスタンスを削除する（admin のみ）
-func (h *Handler) DeleteChallenge(c echo.Context) error {
-	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
