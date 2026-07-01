@@ -1,28 +1,31 @@
 package handler
 
-import "github.com/labstack/echo/v4"
+import (
+	"net/http"
 
-func SpawnInstance(c echo.Context) error {
-	// TODO: POST /api/challenges/:id/instances で専用インスタンス起動（player）を行う。
-	return echo.ErrNotImplemented
+	"github.com/labstack/echo/v4"
+)
+
+// TODO: SpawnInstance を実装する (POST /api/challenges/:id/instances)
+// チャレンジタイプに応じて RuntimeDriver.Spawn() を呼び、Instance レコードを DB に保存する
+func (h *Handler) SpawnInstance(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
 
-func GetInstance(c echo.Context) error {
-	// TODO: GET /api/instances/:id で状態・接続情報を返す。
-	return echo.ErrNotImplemented
+// TODO: GetInstance を実装する (GET /api/instances/:id)
+// DB から Instance を取得して ConnectionInfo を返す
+func (h *Handler) GetInstance(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
 
-func RestartInstance(c echo.Context) error {
-	// TODO: POST /api/instances/:id/restart でインスタンス再起動を行う。
-	return echo.ErrNotImplemented
+// TODO: RestartInstance を実装する (POST /api/instances/:id/restart)
+// RuntimeDriver.Restart() を呼ぶ
+func (h *Handler) RestartInstance(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
 
-func DestroyInstance(c echo.Context) error {
-	// TODO: DELETE /api/instances/:id でインスタンス破棄を行う。
-	return echo.ErrNotImplemented
-}
-
-func RegisterInstanceCredentials(c echo.Context) error {
-	// TODO: POST /internal/instances/:id/credentials で SSH 認証情報登録（コンテナ内部）を行う。
-	return echo.ErrNotImplemented
+// TODO: DestroyInstance を実装する (DELETE /api/instances/:id)
+// RuntimeDriver.Destroy() を呼び、DB の Instance レコードを削除する
+func (h *Handler) DestroyInstance(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }

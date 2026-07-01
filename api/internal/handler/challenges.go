@@ -10,10 +10,6 @@ import (
 	"github.com/sunak-tech/CTFbasis/api/internal/service"
 )
 
-
-
-
-
 func (h *Handler) ListChallenges(c echo.Context) error {
 	challenges, err := h.DB.Queries.ListPublishedChallenges(c.Request().Context())
 	if err != nil {
@@ -121,4 +117,16 @@ func (h *Handler) PublishChallenge(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, challenge)
+}
+
+// TODO: UpdateChallenge を実装する (PATCH /api/challenges/:id)
+// タイトル・説明・難易度などのメタデータを更新する（author 本人 or admin のみ）
+func (h *Handler) UpdateChallenge(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
+}
+
+// TODO: DeleteChallenge を実装する (DELETE /api/challenges/:id)
+// チャレンジと関連インスタンスを削除する（admin のみ）
+func (h *Handler) DeleteChallenge(c echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
