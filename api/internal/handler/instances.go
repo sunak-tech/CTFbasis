@@ -6,26 +6,52 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// TODO: SpawnInstance を実装する (POST /api/challenges/:id/instances)
-// チャレンジタイプに応じて RuntimeDriver.Spawn() を呼び、Instance レコードを DB に保存する
 func (h *Handler) SpawnInstance(c echo.Context) error {
-	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
+	userID, err := requireUserID(c)
+	if err != nil {
+		return err
+	}
+
+	instance, err := h.InstanceService.SpawnInstance(c.Request().Context(), c.Param("id"), userID)
+	if err != nil {
+		return respondServiceError("SpawnInstance", err)
+	}
+	return c.JSON(http.StatusCreated, instance)
 }
 
-// TODO: GetInstance を実装する (GET /api/instances/:id)
-// DB から Instance を取得して ConnectionInfo を返す
 func (h *Handler) GetInstance(c echo.Context) error {
-	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
+	userID, err := requireUserID(c)
+	if err != nil {
+		return err
+	}
+
+	instance, err := h.InstanceService.GetInstance(c.Request().Context(), c.Param("id"), userID)
+	if err != nil {
+		return respondServiceError("GetInstance", err)
+	}
+	return c.JSON(http.StatusOK, instance)
 }
 
-// TODO: RestartInstance を実装する (POST /api/instances/:id/restart)
-// RuntimeDriver.Restart() を呼ぶ
 func (h *Handler) RestartInstance(c echo.Context) error {
-	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
+	userID, err := requireUserID(c)
+	if err != nil {
+		return err
+	}
+
+	if err := h.InstanceService.RestartInstance(c.Request().Context(), c.Param("id"), userID); err != nil {
+		return respondServiceError("RestartInstance", err)
+	}
+	return c.NoContent(http.StatusNoContent)
 }
 
-// TODO: DestroyInstance を実装する (DELETE /api/instances/:id)
-// RuntimeDriver.Destroy() を呼び、DB の Instance レコードを削除する
 func (h *Handler) DestroyInstance(c echo.Context) error {
-	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
+	userID, err := requireUserID(c)
+	if err != nil {
+		return err
+	}
+
+	if err := h.InstanceService.DestroyInstance(c.Request().Context(), c.Param("id"), userID); err != nil {
+		return respondServiceError("DestroyInstance", err)
+	}
+	return c.NoContent(http.StatusNoContent)
 }
