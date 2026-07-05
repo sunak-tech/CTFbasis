@@ -26,6 +26,8 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 
 	// --- ChallengeService 初期化 ---
 	cs := service.NewChallengeService(d, driver, cfg)
+	// --- instanceService 初期化 ---
+	is := service.NewInstanceService(d, driver, cfg)
 
 	// --- Echo セットアップ ---
 	e := echo.New()
@@ -50,7 +52,7 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 		AllowHeaders: []string{"*"},
 	}))
 
-	h := handler.New(d, cfg, cs)
+	h := handler.New(d, cfg, cs,is)
 
 	e.GET("/health", handler.Health)
 

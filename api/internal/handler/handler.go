@@ -8,15 +8,16 @@ import (
 )
 
 type Handler struct {
-    DB               *db.DB
-    Cfg              *config.Config
-    ChallengeService *service.ChallengeService
+	DB               *db.DB
+	Cfg              *config.Config
+	ChallengeService *service.ChallengeService
+	InstanceService  *service.InstanceService
 }
 
-func New(d *db.DB, cfg *config.Config, cs *service.ChallengeService) *Handler {
-    return &Handler{DB: d, Cfg: cfg, ChallengeService: cs}
+func New(d *db.DB, cfg *config.Config, cs *service.ChallengeService, is *service.InstanceService) *Handler {
+	return &Handler{DB: d, Cfg: cfg, ChallengeService: cs, InstanceService: is}
 }
 
 func parseUUID(s string) (uuid.UUID, error) {
-    return uuid.Parse(s)
+	return uuid.Parse(s)
 }

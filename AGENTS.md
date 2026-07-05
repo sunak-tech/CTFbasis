@@ -32,7 +32,6 @@ CTFbasis/
 ├── scripts/ セットアップ・運用スクリプト
 └── docs/ 設計ドキュメント（architecture.md 等）
 
-text
 
 ## Build & Test
 

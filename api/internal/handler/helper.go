@@ -1,0 +1,36 @@
+package handler
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/labstack/echo/v4"
+	"github.com/sunak-tech/CTFbasis/api/internal/middleware"
+	"github.com/sunak-tech/CTFbasis/api/internal/service"
+)
+
+// requireUserID は認証済みユーザーIDをcontextから取得する。
+// 未認証の場合は401エラーを返す。
+func requireUserID(c echo.Context) (string, error) {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return "", echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
+	return userID, nil
+}
+
+// respondServiceError は service 層のエラーを適切な HTTP エラーに変換する。
+func respondServiceError(op string, err error) error {
+	switch {
+	case errors.Is(err, service.ErrInstanceForbidden):
+		return echo.NewHTTPError(http.StatusForbidden, "forbidden")
+	case errors.Is(err, service.ErrRuntimeUnavailable):
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "runtime driver unavailable")
+	case errors.Is(err, service.ErrChallengeNotReady):
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	default:
+		slog.Error(op+": service error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "internal error")
+	}
+}
