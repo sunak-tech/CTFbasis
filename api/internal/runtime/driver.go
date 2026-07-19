@@ -5,8 +5,8 @@ import "context"
 type ChallengeType string
 
 const (
-	TypeWebShared  ChallengeType = "web-shared"
-	TypeWebPerUser ChallengeType = "web-per-user"
+	TypeWebShared  ChallengeType = "web_shared"
+	TypeWebPerUser ChallengeType = "web_per_user"
 	TypePwn        ChallengeType = "pwn"
 	TypeSSH        ChallengeType = "ssh"
 	TypeBoot2Root  ChallengeType = "boot2root"
