@@ -7,16 +7,23 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
 	"github.com/sunak-tech/CTFbasis/api/internal/config"
 	"github.com/sunak-tech/CTFbasis/api/internal/db"
 	"github.com/sunak-tech/CTFbasis/api/internal/runtime"
 )
 
+const pgUniqueViolation = "23505"
+
+// allocateTCPPortMaxAttempts はポート割当の競合リトライ回数の上限。
+const allocateTCPPortMaxAttempts = 5
+
 var (
 	ErrRuntimeUnavailable = errors.New("runtime driver unavailable")
 	ErrInstanceForbidden  = errors.New("instance belongs to another user")
 	ErrChallengeNotReady  = errors.New("challenge is not ready to spawn (missing image/port or unpublished)")
+	ErrNoFreeTCPPort      = errors.New("no free tcp port available in configured range")
 )
 
 type InstanceService struct {
@@ -97,18 +104,39 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 		return sqlc.Instance{}, fmt.Errorf("create instance record: %w", err)
 	}
 
+	challengeType := runtime.ChallengeType(challenge.Type)
+
+	var nodePort int
+	var portAllocated bool
+	if challengeType == runtime.TypePwn {
+		allocated, err := s.allocateTCPPort(ctx, instance.ID)
+		if err != nil {
+			_, _ = s.db.Queries.UpdateInstancePhase(ctx, sqlc.UpdateInstancePhaseParams{
+				ID:    instance.ID,
+				Phase: "terminated",
+			})
+			return sqlc.Instance{}, fmt.Errorf("allocate tcp port: %w", err)
+		}
+		nodePort = int(allocated)
+		portAllocated = true
+	}
+
 	conn, err := s.driver.Spawn(ctx, runtime.SpawnRequest{
 		InstanceID:     instance.ID.String(),
 		UserID:         userUUID.String(),
 		ChallengeID:    challengeUUID.String(),
-		ChallengeType:  runtime.ChallengeType(challenge.Type),
+		ChallengeType:  challengeType,
 		Image:          challenge.Image.String,
 		InternalPort:   int(challenge.InternalPort.Int32),
 		TTLSeconds:     ttlSeconds,
 		ResourceCPU:    challenge.ResourceCpu,
 		ResourceMemory: challenge.ResourceMemory,
+		NodePort:       nodePort,
 	})
 	if err != nil {
+		if portAllocated {
+			_ = s.db.Queries.ReleasePort(ctx, instance.ID)
+		}
 		_, _ = s.db.Queries.UpdateInstancePhase(ctx, sqlc.UpdateInstancePhaseParams{
 			ID:    instance.ID,
 			Phase: "terminated",
@@ -136,12 +164,17 @@ func (s *InstanceService) GetInstance(ctx context.Context, instanceID, userID st
 }
 
 func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userID string) error {
-	_, instanceUUID, err := s.getOwnedInstance(ctx, instanceID, userID)
+	instance, instanceUUID, err := s.getOwnedInstance(ctx, instanceID, userID)
 	if err != nil {
 		return err
 	}
 	if s.driver == nil {
 		return ErrRuntimeUnavailable
+	}
+
+	challenge, err := s.db.Queries.GetChallenge(ctx, instance.ChallengeID)
+	if err != nil {
+		return fmt.Errorf("challenge not found: %w", err)
 	}
 
 	if _, err := s.db.Queries.UpdateInstancePhase(ctx, sqlc.UpdateInstancePhaseParams{
@@ -151,8 +184,19 @@ func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userI
 		return fmt.Errorf("update instance phase: %w", err)
 	}
 
-	if err := s.driver.Destroy(ctx, instanceUUID.String()); err != nil {
+	ref := runtime.InstanceRef{
+		InstanceID:    instanceUUID.String(),
+		ChallengeID:   instance.ChallengeID.String(),
+		UserID:        instance.UserID.String(),
+		ChallengeType: runtime.ChallengeType(challenge.Type),
+	}
+	if err := s.driver.Destroy(ctx, ref); err != nil {
 		return fmt.Errorf("destroy instance: %w", err)
+	}
+
+	// pwn 等で割り当てたポートを解放する。対象行が無い場合は no-op。
+	if err := s.db.Queries.ReleasePort(ctx, instanceUUID); err != nil {
+		return fmt.Errorf("release tcp port: %w", err)
 	}
 
 	_, err = s.db.Queries.UpdateInstancePhase(ctx, sqlc.UpdateInstancePhaseParams{
@@ -163,7 +207,7 @@ func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userI
 }
 
 func (s *InstanceService) RestartInstance(ctx context.Context, instanceID, userID string) error {
-	_, instanceUUID, err := s.getOwnedInstance(ctx, instanceID, userID)
+	instance, instanceUUID, err := s.getOwnedInstance(ctx, instanceID, userID)
 	if err != nil {
 		return err
 	}
@@ -171,5 +215,58 @@ func (s *InstanceService) RestartInstance(ctx context.Context, instanceID, userI
 		return ErrRuntimeUnavailable
 	}
 
-	return s.driver.Restart(ctx, instanceUUID.String())
+	challenge, err := s.db.Queries.GetChallenge(ctx, instance.ChallengeID)
+	if err != nil {
+		return fmt.Errorf("challenge not found: %w", err)
+	}
+
+	return s.driver.Restart(ctx, runtime.InstanceRef{
+		InstanceID:    instanceUUID.String(),
+		ChallengeID:   instance.ChallengeID.String(),
+		UserID:        instance.UserID.String(),
+		ChallengeType: runtime.ChallengeType(challenge.Type),
+	})
+}
+
+// allocateTCPPort は config.TCPPortRangeStart〜TCPPortRangeEnd の範囲内で
+// 未使用のポートを選び、tcp_port_allocations に確保する。同時リクエストと
+// 競合した場合（UNIQUE制約違反）は候補を選び直して数回リトライする。
+func (s *InstanceService) allocateTCPPort(ctx context.Context, instanceID uuid.UUID) (int32, error) {
+	for attempt := 0; attempt < allocateTCPPortMaxAttempts; attempt++ {
+		used, err := s.db.Queries.ListAllocatedPorts(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("list allocated ports: %w", err)
+		}
+		usedSet := make(map[int32]struct{}, len(used))
+		for _, p := range used {
+			usedSet[p] = struct{}{}
+		}
+
+		var candidate int32 = -1
+		for port := s.cfg.TCPPortRangeStart; port <= s.cfg.TCPPortRangeEnd; port++ {
+			if _, taken := usedSet[int32(port)]; !taken {
+				candidate = int32(port)
+				break
+			}
+		}
+		if candidate == -1 {
+			return 0, ErrNoFreeTCPPort
+		}
+
+		allocated, err := s.db.Queries.AllocateTCPPort(ctx, sqlc.AllocateTCPPortParams{
+			InstanceID: instanceID,
+			Port:       candidate,
+		})
+		if err == nil {
+			return allocated.Port, nil
+		}
+
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolation {
+			continue // 競合。次の試行で選び直す。
+		}
+		return 0, fmt.Errorf("allocate tcp port: %w", err)
+	}
+
+	return 0, ErrNoFreeTCPPort
 }

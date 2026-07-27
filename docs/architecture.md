@@ -42,13 +42,12 @@ k3s を選定した理由：
     +--[ k3s (Kubernetes) ]
            |
            +-- Namespace: ctf-shared       共通インスタンス
-           |     ├── Web 共通チャレンジ (Deployment + IngressRoute)
-           |     └── Pwn/TCP チャレンジ (Deployment + TCP EntryPoint)
+           |     └── Web 共通チャレンジ (Deployment + IngressRoute)
            |
            +-- Namespace: inst-{user}-{chall}   専用インスタンス（動的生成）
                  ├── Deployment (チャレンジコンテナ)
                  ├── Service
-                 ├── IngressRoute / NodePort (タイプにより分岐)
+                 ├── IngressRoute / NodePort (タイプにより分岐、Pwn/SSH/Boot2Root は NodePort)
                  └── NetworkPolicy (インスタンス間隔離)
 ```
 
@@ -58,7 +57,7 @@ k3s を選定した理由：
 |---|---|---|---|
 | Web 共通 | `ctf-shared` | Traefik IngressRoute (固定ホスト) | `https://web-a.challs.example.com` |
 | Web 専用 | `inst-{user}-{chall}` | Traefik IngressRoute (動的ホスト) | `https://inst-ab12.challs.example.com` |
-| Pwn TCP | `ctf-shared` | Traefik TCP EntryPoint | `nc challs.example.com 30001` |
+| Pwn TCP | `inst-{user}-{chall}` | NodePort (動的ポート割当) | `nc challs.example.com 30001` |
 | SSH 権限昇格 | `inst-{user}-{chall}` | NodePort (動的ポート割当) | `ssh ctf@challs.example.com -p 32017` |
 | Boot2Root | `inst-{user}-{chall}` | NodePort (動的ポート割当) | `ssh ctf@challs.example.com -p 32031` |
 
