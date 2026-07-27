@@ -22,20 +22,20 @@ func (d *Driver) Spawn(ctx context.Context, req runtime.SpawnRequest) (*runtime.
 	return nil, errors.New("docker runtime spawn not implemented")
 }
 
-func (d *Driver) Destroy(ctx context.Context, instanceID string) error {
+func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
 	_ = ctx
-	_ = instanceID
+	_ = ref
 	return errors.New("docker runtime destroy not implemented")
 }
 
-func (d *Driver) Status(ctx context.Context, instanceID string) (*runtime.InstanceStatus, error) {
+func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.InstanceStatus, error) {
 	_ = ctx
-	_ = instanceID
+	_ = ref
 	return nil, errors.New("docker runtime status not implemented")
 }
 
-func (d *Driver) Restart(ctx context.Context, instanceID string) error {
+func (d *Driver) Restart(ctx context.Context, ref runtime.InstanceRef) error {
 	_ = ctx
-	_ = instanceID
+	_ = ref
 	return errors.New("docker runtime restart not implemented")
 }

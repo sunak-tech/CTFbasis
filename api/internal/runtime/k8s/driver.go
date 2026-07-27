@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -25,6 +26,11 @@ import (
 )
 
 const sharedNamespace = "ctf-shared"
+
+// perUserResourceName は per-user Namespace (inst-<userID>-<challengeID>) 内で
+// 使う Deployment/Service/NetworkPolicy の固定名。Namespace 自体で一意性が
+// 担保されるため、k8s/templates/per-user-*.yaml と同じ "challenge" を使う。
+const perUserResourceName = "challenge"
 
 var ErrNotImplemented = errors.New("kubernetes runtime: not implemented")
 
@@ -73,9 +79,17 @@ func New(cfg *config.Config) (*Driver, error) {
 }
 
 func (d *Driver) Spawn(ctx context.Context, req runtime.SpawnRequest) (*runtime.ConnectionInfo, error) {
-	if req.ChallengeType != runtime.TypeWebShared {
+	switch req.ChallengeType {
+	case runtime.TypeWebShared:
+		return d.spawnWebShared(ctx, req)
+	case runtime.TypePwn:
+		return d.spawnPwn(ctx, req)
+	default:
 		return nil, ErrNotImplemented
 	}
+}
+
+func (d *Driver) spawnWebShared(ctx context.Context, req runtime.SpawnRequest) (*runtime.ConnectionInfo, error) {
 	if req.Image == "" {
 		return nil, errors.New("image is required")
 	}
@@ -88,13 +102,13 @@ func (d *Driver) Spawn(ctx context.Context, req runtime.SpawnRequest) (*runtime.
 		return nil, err
 	}
 
-	if err := d.reconcileDeployment(ctx, name, req); err != nil {
+	if err := d.reconcileDeployment(ctx, sharedNamespace, name, req); err != nil {
 		return nil, err
 	}
-	if err := d.reconcileService(ctx, name, req); err != nil {
+	if err := d.reconcileService(ctx, sharedNamespace, name, req); err != nil {
 		return nil, err
 	}
-	if err := d.reconcileNetworkPolicy(ctx, name, req); err != nil {
+	if err := d.reconcileNetworkPolicy(ctx, sharedNamespace, name, req); err != nil {
 		return nil, err
 	}
 	if err := d.applyIngressRoute(ctx, name, req); err != nil {
@@ -107,8 +121,69 @@ func (d *Driver) Spawn(ctx context.Context, req runtime.SpawnRequest) (*runtime.
 	}, nil
 }
 
-func (d *Driver) Destroy(ctx context.Context, instanceID string) error {
-	name := challengeName(instanceID)
+// spawnPwn は pwn チャレンジ用の per-user インスタンスを inst-<userID>-<challengeID>
+// Namespace に生成し、NodePort で TCP を直接公開する。ポート番号は service 層で
+// 事前に割り当て済みのものを req.NodePort で受け取る。
+func (d *Driver) spawnPwn(ctx context.Context, req runtime.SpawnRequest) (conn *runtime.ConnectionInfo, err error) {
+	if req.Image == "" {
+		return nil, errors.New("image is required")
+	}
+	if req.InternalPort <= 0 {
+		return nil, errors.New("internal port is required")
+	}
+	if req.NodePort <= 0 {
+		return nil, errors.New("node port is required")
+	}
+
+	namespace := instanceNamespace(req.InstanceID)
+	labels := map[string]string{
+		"ctf/type":      "per-user-pwn",
+		"ctf/user":      req.UserID,
+		"ctf/challenge": req.ChallengeID,
+	}
+	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
+		return nil, err
+	}
+
+	// 途中で失敗した場合、この spawn 試行が触った Namespace ごと片付ける。
+	// Namespace 名は instanceID ベースでインスタンスごとに一意なので、
+	// このNamespaceを丸ごと消してよい。
+	defer func() {
+		if err != nil {
+			d.cleanupNamespace(namespace)
+		}
+	}()
+
+	if err = d.reconcileDeployment(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+	if err = d.reconcilePwnNetworkPolicy(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+	if err = d.reconcileNodePortService(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+
+	return &runtime.ConnectionInfo{
+		Type:    runtime.ConnectionTypeTCP,
+		Host:    d.baseDomain,
+		Port:    req.NodePort,
+		Command: fmt.Sprintf("nc %s %d", d.baseDomain, req.NodePort),
+	}, nil
+}
+
+func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
+	if ref.ChallengeType == runtime.TypePwn {
+		namespace := instanceNamespace(ref.InstanceID)
+		propagation := metav1.DeletePropagationForeground
+		err := d.client.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{PropagationPolicy: &propagation})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		return nil
+	}
+
+	name := challengeName(ref.InstanceID)
 	propagation := metav1.DeletePropagationBackground
 	deleteOpts := metav1.DeleteOptions{PropagationPolicy: &propagation}
 
@@ -120,17 +195,26 @@ func (d *Driver) Destroy(ctx context.Context, instanceID string) error {
 	return nil
 }
 
-func (d *Driver) Status(ctx context.Context, instanceID string) (*runtime.InstanceStatus, error) {
-	name := challengeName(instanceID)
-	deploy, err := d.client.AppsV1().Deployments(sharedNamespace).Get(ctx, name, metav1.GetOptions{})
+func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.InstanceStatus, error) {
+	namespace := sharedNamespace
+	name := challengeName(ref.InstanceID)
+	if ref.ChallengeType == runtime.TypePwn {
+		namespace = instanceNamespace(ref.InstanceID)
+		name = perUserResourceName
+	}
+
+	deploy, err := d.client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return &runtime.InstanceStatus{
-				InstanceID: instanceID,
+			status := &runtime.InstanceStatus{
+				InstanceID: ref.InstanceID,
 				Phase:      runtime.PhaseFailed,
 				Ready:      false,
-				Connection: &runtime.ConnectionInfo{Type: runtime.ConnectionTypeURL, URL: fmt.Sprintf("https://web-%s.%s", instanceID, d.baseDomain)},
-			}, nil
+			}
+			if ref.ChallengeType == runtime.TypeWebShared {
+				status.Connection = &runtime.ConnectionInfo{Type: runtime.ConnectionTypeURL, URL: fmt.Sprintf("https://web-%s.%s", ref.InstanceID, d.baseDomain)}
+			}
+			return status, nil
 		}
 		return nil, err
 	}
@@ -141,17 +225,26 @@ func (d *Driver) Status(ctx context.Context, instanceID string) (*runtime.Instan
 		phase = runtime.PhaseRunning
 	}
 
-	return &runtime.InstanceStatus{
-		InstanceID: instanceID,
+	status := &runtime.InstanceStatus{
+		InstanceID: ref.InstanceID,
 		Phase:      phase,
 		Ready:      ready,
-		Connection: &runtime.ConnectionInfo{Type: runtime.ConnectionTypeURL, URL: fmt.Sprintf("https://web-%s.%s", instanceID, d.baseDomain)},
-	}, nil
+	}
+	if ref.ChallengeType == runtime.TypeWebShared {
+		status.Connection = &runtime.ConnectionInfo{Type: runtime.ConnectionTypeURL, URL: fmt.Sprintf("https://web-%s.%s", ref.InstanceID, d.baseDomain)}
+	}
+	return status, nil
 }
 
-func (d *Driver) Restart(ctx context.Context, instanceID string) error {
-	name := challengeName(instanceID)
-	deploy, err := d.client.AppsV1().Deployments(sharedNamespace).Get(ctx, name, metav1.GetOptions{})
+func (d *Driver) Restart(ctx context.Context, ref runtime.InstanceRef) error {
+	namespace := sharedNamespace
+	name := challengeName(ref.InstanceID)
+	if ref.ChallengeType == runtime.TypePwn {
+		namespace = instanceNamespace(ref.InstanceID)
+		name = perUserResourceName
+	}
+
+	deploy, err := d.client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
@@ -161,12 +254,16 @@ func (d *Driver) Restart(ctx context.Context, instanceID string) error {
 	}
 	deploy.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
 
-	_, err = d.client.AppsV1().Deployments(sharedNamespace).Update(ctx, deploy, metav1.UpdateOptions{})
+	_, err = d.client.AppsV1().Deployments(namespace).Update(ctx, deploy, metav1.UpdateOptions{})
 	return err
 }
 
 func (d *Driver) ensureNamespace(ctx context.Context) error {
-	_, err := d.client.CoreV1().Namespaces().Get(ctx, sharedNamespace, metav1.GetOptions{})
+	return d.ensureNamespaceNamed(ctx, sharedNamespace, nil)
+}
+
+func (d *Driver) ensureNamespaceNamed(ctx context.Context, name string, labels map[string]string) error {
+	_, err := d.client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
 		return nil
 	}
@@ -175,12 +272,34 @@ func (d *Driver) ensureNamespace(ctx context.Context) error {
 	}
 
 	_, err = d.client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: sharedNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
 	}, metav1.CreateOptions{})
 	return err
 }
 
-func (d *Driver) reconcileDeployment(ctx context.Context, name string, req runtime.SpawnRequest) error {
+// cleanupNamespace は spawn 失敗時のベストエフォート・ロールバック用。
+// 元の ctx が既にキャンセルされている可能性があるため呼び出し元では使わず、
+// 内部で独立した context を使う。失敗してもログのみで、呼び出し元の
+// エラーは上書きしない。
+func (d *Driver) cleanupNamespace(namespace string) {
+	propagation := metav1.DeletePropagationBackground
+	err := d.client.CoreV1().Namespaces().Delete(context.Background(), namespace, metav1.DeleteOptions{PropagationPolicy: &propagation})
+	if err != nil && !apierrors.IsNotFound(err) {
+		slog.Warn("k8s runtime: cleanup namespace after spawn failure", "namespace", namespace, "err", err)
+	}
+}
+
+// instanceNamespace は per-user インスタンス用 Namespace 名を返す。
+// Kubernetes の Namespace 名は 63 文字以内、かつ Namespace 作成時に
+// 自動付与される "kubernetes.io/metadata.name" ラベルの値も同じ名前を
+// 使うため 63 バイト以内でなければならない。userID+challengeID (UUID
+// 2つ) を連結すると 78 文字になり超過するため、instances.id (UUID 1つ)
+// のみを使う（inst- + 36 = 41 文字で常に安全）。
+func instanceNamespace(instanceID string) string {
+	return fmt.Sprintf("inst-%s", instanceID)
+}
+
+func (d *Driver) reconcileDeployment(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
 	cpuQty, err := resource.ParseQuantity(req.ResourceCPU)
 	if err != nil {
 		return fmt.Errorf("parse cpu quantity: %w", err)
@@ -192,7 +311,7 @@ func (d *Driver) reconcileDeployment(ctx context.Context, name string, req runti
 
 	labels := map[string]string{"app": name}
 	deployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sharedNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: int32Ptr(1),
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
@@ -221,22 +340,27 @@ func (d *Driver) reconcileDeployment(ctx context.Context, name string, req runti
 		},
 	}
 
-	existing, err := d.client.AppsV1().Deployments(sharedNamespace).Get(ctx, name, metav1.GetOptions{})
+	return d.applyDeployment(ctx, namespace, deployment)
+}
+
+func (d *Driver) applyDeployment(ctx context.Context, namespace string, deployment *appsv1.Deployment) error {
+	existing, err := d.client.AppsV1().Deployments(namespace).Get(ctx, deployment.Name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			_, err = d.client.AppsV1().Deployments(sharedNamespace).Create(ctx, deployment, metav1.CreateOptions{})
+			_, err = d.client.AppsV1().Deployments(namespace).Create(ctx, deployment, metav1.CreateOptions{})
 			return err
 		}
 		return err
 	}
 	deployment.ResourceVersion = existing.ResourceVersion
-	_, err = d.client.AppsV1().Deployments(sharedNamespace).Update(ctx, deployment, metav1.UpdateOptions{})
+	_, err = d.client.AppsV1().Deployments(namespace).Update(ctx, deployment, metav1.UpdateOptions{})
 	return err
 }
 
-func (d *Driver) reconcileService(ctx context.Context, name string, req runtime.SpawnRequest) error {
+// reconcileService は web_shared 用の ClusterIP Service（Traefik IngressRoute 経由でのみ到達可能）。
+func (d *Driver) reconcileService(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
 	service := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sharedNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: corev1.ServiceSpec{
 			Selector: map[string]string{"app": name},
 			Ports: []corev1.ServicePort{{
@@ -247,23 +371,52 @@ func (d *Driver) reconcileService(ctx context.Context, name string, req runtime.
 		},
 	}
 
-	existing, err := d.client.CoreV1().Services(sharedNamespace).Get(ctx, name, metav1.GetOptions{})
+	return d.applyService(ctx, namespace, service)
+}
+
+// reconcileNodePortService は pwn 用の NodePort Service。クラスタ外から
+// req.NodePort へ直接 TCP 接続できるようにする。
+func (d *Driver) reconcileNodePortService(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: corev1.ServiceSpec{
+			Type:     corev1.ServiceTypeNodePort,
+			Selector: map[string]string{"app": name},
+			Ports: []corev1.ServicePort{{
+				Name:       "tcp",
+				Protocol:   corev1.ProtocolTCP,
+				Port:       int32(req.InternalPort),
+				TargetPort: intstr.FromInt(req.InternalPort),
+				NodePort:   int32(req.NodePort),
+			}},
+		},
+	}
+
+	return d.applyService(ctx, namespace, service)
+}
+
+func (d *Driver) applyService(ctx context.Context, namespace string, service *corev1.Service) error {
+	existing, err := d.client.CoreV1().Services(namespace).Get(ctx, service.Name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			_, err = d.client.CoreV1().Services(sharedNamespace).Create(ctx, service, metav1.CreateOptions{})
+			_, err = d.client.CoreV1().Services(namespace).Create(ctx, service, metav1.CreateOptions{})
 			return err
 		}
 		return err
 	}
 	service.ResourceVersion = existing.ResourceVersion
-	_, err = d.client.CoreV1().Services(sharedNamespace).Update(ctx, service, metav1.UpdateOptions{})
+	// NodePort/ClusterIP は immutable なフィールドがあるため既存値を引き継ぐ。
+	service.Spec.ClusterIP = existing.Spec.ClusterIP
+	_, err = d.client.CoreV1().Services(namespace).Update(ctx, service, metav1.UpdateOptions{})
 	return err
 }
 
-func (d *Driver) reconcileNetworkPolicy(ctx context.Context, name string, req runtime.SpawnRequest) error {
+// reconcileNetworkPolicy は web_shared 用。Traefik からの Ingress は制限せず、
+// Egress のみ DNS 解決に限定する（既存動作を変更しない）。
+func (d *Driver) reconcileNetworkPolicy(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
 	_ = req
 	networkPolicy := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sharedNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
@@ -283,16 +436,45 @@ func (d *Driver) reconcileNetworkPolicy(ctx context.Context, name string, req ru
 		},
 	}
 
-	existing, err := d.client.NetworkingV1().NetworkPolicies(sharedNamespace).Get(ctx, name, metav1.GetOptions{})
+	return d.applyNetworkPolicy(ctx, namespace, networkPolicy)
+}
+
+// reconcilePwnNetworkPolicy は pwn 用。NodePort で外部から直接到達するため
+// Ingress を req.InternalPort のみに絞り、Egress は DNS 解決のみ許可する。
+func (d *Driver) reconcilePwnNetworkPolicy(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
+	networkPolicy := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: protocolPtr(corev1.ProtocolTCP), Port: intstrPtr(req.InternalPort)}},
+			}},
+			Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To: []networkingv1.NetworkPolicyPeer{
+					{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}},
+					},
+				},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: protocolPtr(corev1.ProtocolUDP), Port: intstrPtr(53)}, {Protocol: protocolPtr(corev1.ProtocolTCP), Port: intstrPtr(53)}},
+			}},
+		},
+	}
+
+	return d.applyNetworkPolicy(ctx, namespace, networkPolicy)
+}
+
+func (d *Driver) applyNetworkPolicy(ctx context.Context, namespace string, networkPolicy *networkingv1.NetworkPolicy) error {
+	existing, err := d.client.NetworkingV1().NetworkPolicies(namespace).Get(ctx, networkPolicy.Name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			_, err = d.client.NetworkingV1().NetworkPolicies(sharedNamespace).Create(ctx, networkPolicy, metav1.CreateOptions{})
+			_, err = d.client.NetworkingV1().NetworkPolicies(namespace).Create(ctx, networkPolicy, metav1.CreateOptions{})
 			return err
 		}
 		return err
 	}
 	networkPolicy.ResourceVersion = existing.ResourceVersion
-	_, err = d.client.NetworkingV1().NetworkPolicies(sharedNamespace).Update(ctx, networkPolicy, metav1.UpdateOptions{})
+	_, err = d.client.NetworkingV1().NetworkPolicies(namespace).Update(ctx, networkPolicy, metav1.UpdateOptions{})
 	return err
 }
 

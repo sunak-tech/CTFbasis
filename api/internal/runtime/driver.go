@@ -23,6 +23,10 @@ type SpawnRequest struct {
 	EnvVars        map[string]string
 	ResourceCPU    string
 	ResourceMemory string
+	// NodePort は pwn/ssh/boot2root 等、per-user NodePort で TCP を直接公開する
+	// チャレンジタイプ向けに service 層で事前に割り当てたポート番号。
+	// web_shared など未使用のタイプでは 0 のまま無視される。
+	NodePort int
 }
 
 type ConnectionType string
@@ -59,9 +63,20 @@ type InstanceStatus struct {
 	Connection *ConnectionInfo
 }
 
+// InstanceRef は Destroy/Status/Restart が対象インスタンスを特定するために
+// 必要な最小限の識別情報。per-user Namespace（inst-<userID>-<challengeID>）を
+// 使うチャレンジタイプは InstanceID だけでは対象を特定できないため、
+// ChallengeID/UserID/ChallengeType もあわせて渡す。
+type InstanceRef struct {
+	InstanceID    string
+	ChallengeID   string
+	UserID        string
+	ChallengeType ChallengeType
+}
+
 type RuntimeDriver interface {
 	Spawn(ctx context.Context, req SpawnRequest) (*ConnectionInfo, error)
-	Destroy(ctx context.Context, instanceID string) error
-	Status(ctx context.Context, instanceID string) (*InstanceStatus, error)
-	Restart(ctx context.Context, instanceID string) error
+	Destroy(ctx context.Context, ref InstanceRef) error
+	Status(ctx context.Context, ref InstanceRef) (*InstanceStatus, error)
+	Restart(ctx context.Context, ref InstanceRef) error
 }
