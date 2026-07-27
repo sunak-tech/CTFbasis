@@ -135,7 +135,7 @@ func (d *Driver) spawnPwn(ctx context.Context, req runtime.SpawnRequest) (conn *
 		return nil, errors.New("node port is required")
 	}
 
-	namespace := instanceNamespace(req.UserID, req.ChallengeID)
+	namespace := instanceNamespace(req.InstanceID)
 	labels := map[string]string{
 		"ctf/type":      "per-user-pwn",
 		"ctf/user":      req.UserID,
@@ -146,8 +146,8 @@ func (d *Driver) spawnPwn(ctx context.Context, req runtime.SpawnRequest) (conn *
 	}
 
 	// 途中で失敗した場合、この spawn 試行が触った Namespace ごと片付ける。
-	// (challenge_id, user_id) の組でアクティブなインスタンスは高々1つ
-	// (uq_instances_active) なので、このNamespaceを丸ごと消してよい。
+	// Namespace 名は instanceID ベースでインスタンスごとに一意なので、
+	// このNamespaceを丸ごと消してよい。
 	defer func() {
 		if err != nil {
 			d.cleanupNamespace(namespace)
@@ -174,7 +174,7 @@ func (d *Driver) spawnPwn(ctx context.Context, req runtime.SpawnRequest) (conn *
 
 func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
 	if ref.ChallengeType == runtime.TypePwn {
-		namespace := instanceNamespace(ref.UserID, ref.ChallengeID)
+		namespace := instanceNamespace(ref.InstanceID)
 		propagation := metav1.DeletePropagationForeground
 		err := d.client.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{PropagationPolicy: &propagation})
 		if err != nil && !apierrors.IsNotFound(err) {
@@ -199,7 +199,7 @@ func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.
 	namespace := sharedNamespace
 	name := challengeName(ref.InstanceID)
 	if ref.ChallengeType == runtime.TypePwn {
-		namespace = instanceNamespace(ref.UserID, ref.ChallengeID)
+		namespace = instanceNamespace(ref.InstanceID)
 		name = perUserResourceName
 	}
 
@@ -240,7 +240,7 @@ func (d *Driver) Restart(ctx context.Context, ref runtime.InstanceRef) error {
 	namespace := sharedNamespace
 	name := challengeName(ref.InstanceID)
 	if ref.ChallengeType == runtime.TypePwn {
-		namespace = instanceNamespace(ref.UserID, ref.ChallengeID)
+		namespace = instanceNamespace(ref.InstanceID)
 		name = perUserResourceName
 	}
 
@@ -289,8 +289,14 @@ func (d *Driver) cleanupNamespace(namespace string) {
 	}
 }
 
-func instanceNamespace(userID, challengeID string) string {
-	return fmt.Sprintf("inst-%s-%s", userID, challengeID)
+// instanceNamespace は per-user インスタンス用 Namespace 名を返す。
+// Kubernetes の Namespace 名は 63 文字以内、かつ Namespace 作成時に
+// 自動付与される "kubernetes.io/metadata.name" ラベルの値も同じ名前を
+// 使うため 63 バイト以内でなければならない。userID+challengeID (UUID
+// 2つ) を連結すると 78 文字になり超過するため、instances.id (UUID 1つ)
+// のみを使う（inst- + 36 = 41 文字で常に安全）。
+func instanceNamespace(instanceID string) string {
+	return fmt.Sprintf("inst-%s", instanceID)
 }
 
 func (d *Driver) reconcileDeployment(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
