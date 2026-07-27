@@ -100,7 +100,6 @@ func (h *Handler) DeleteChallenge(c echo.Context) error {
 
 	return c.NoContent(http.StatusNoContent)
 }
-
 func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 	userID, ok := c.Get(middleware.CtxUserID).(string)
 	if !ok || userID == "" {
@@ -108,6 +107,19 @@ func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 	}
 
 	challengeID := c.Param("id")
+
+	if err := c.Request().ParseMultipartForm(32 << 20); err != nil {
+		slog.Error("UploadChallengeArtifact: parse multipart form failed", "err", err)
+		return echo.NewHTTPError(http.StatusBadRequest, "failed to parse multipart form")
+	}
+	slog.Info("multipart debug",
+		"internal_port", c.FormValue("internal_port"),
+		"multipart_form_nil", c.Request().MultipartForm == nil,
+	)
+	if c.Request().MultipartForm != nil {
+		slog.Info("multipart values", "values", c.Request().MultipartForm.Value)
+		slog.Info("multipart files", "files", c.Request().MultipartForm.File)
+	}
 
 	portStr := c.FormValue("internal_port")
 	if portStr == "" {

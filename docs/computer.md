@@ -690,3 +690,8 @@ CTFbasis/
 3. 管理 API・内部認証情報登録・cleanup worker は全て NotImplemented のスタブ。
 4. `DeleteChallenge` が稼働中インスタンスで失敗する（ON DELETE RESTRICT）→ フェーズ4 で先行削除。
 5. `MAX_INSTANCES_PER_USER` は config にあるが未強制 → フェーズ2 で `SpawnInstance` に組み込む。
+
+## 追加事項
+1. ユーザーデータの追加方法がない（開発時は手動でpsqlから投入）
+2. 変更点　動的.sunak.net　という形式でwebshareに関しては変更。
+3. ドメインは　動的.exnapmle.comという形式とする。クラウドフレアトンネルをfreeで動かせるのはファーストレベルまでのサブドメインであるため。chall等を間に挟むことはしない。

@@ -23,7 +23,7 @@ CREATE TABLE challenges (
     internal_port  INT,
     compose_hash   TEXT,
     resource_cpu   TEXT NOT NULL DEFAULT '0.5',
-    resource_memory TEXT NOT NULL DEFAULT '256m',
+    resource_memory TEXT NOT NULL DEFAULT '256Mi',
     ttl_seconds    INT NOT NULL DEFAULT 1800,
     published      BOOLEAN NOT NULL DEFAULT FALSE,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
