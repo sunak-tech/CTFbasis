@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,67 +123,84 @@ func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID strin
 		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
 	}
 
-	tempFile, err := os.CreateTemp("", "challenge-artifact-*.tar")
+	// tempディレクトリを明示指定（環境変数依存を避ける）
+	tempDir := os.Getenv("ARTIFACT_TMP_DIR")
+	if tempDir == "" {
+		tempDir = os.TempDir()
+	}
+
+	tempFile, err := os.CreateTemp(tempDir, "challenge-artifact-*.tar")
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("create temp file: %w", err)
 	}
 	tempPath := tempFile.Name()
 	defer func() {
-		_ = tempFile.Close()
 		_ = os.Remove(tempPath)
 	}()
 
 	hash := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(tempFile, hash), tarball); err != nil {
+		tempFile.Close()
 		return sqlc.Challenge{}, fmt.Errorf("store artifact: %w", err)
 	}
+
+	// Close前にstatで存在と書き込み完了を確認（切り分け用ログ）
+	if fi, statErr := tempFile.Stat(); statErr == nil {
+		slog.Info("artifact temp file written", "path", tempPath, "size", fi.Size())
+	}
+
 	if err := tempFile.Close(); err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("close temp file: %w", err)
+	}
+
+	// Close直後に存在確認（ここで消えていればtmpクリーンアップ/別Podが確定原因）
+	if _, statErr := os.Stat(tempPath); statErr != nil {
+		return sqlc.Challenge{}, fmt.Errorf("temp file missing right after close: %w", statErr)
 	}
 
 	composeHash := hex.EncodeToString(hash.Sum(nil))
 	sourceRef, err := readSourceReferenceFromDockerSave(tempPath)
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("read source ref: %w", err)
 	}
 
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("docker client: %w", err)
 	}
 
 	loadFile, err := os.Open(tempPath)
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("reopen temp file for load: %w", err)
 	}
 	loadResp, err := cli.ImageLoad(ctx, loadFile, true)
 	loadFile.Close()
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("image load: %w", err)
 	}
 	if _, err := io.Copy(io.Discard, loadResp.Body); err != nil {
 		_ = loadResp.Body.Close()
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("drain image load response: %w", err)
 	}
 	if err := loadResp.Body.Close(); err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("close image load response: %w", err)
 	}
 
 	targetRef := challengeImageReference(s.cfg.RegistryURL, challengeUUID.String())
 	if err := cli.ImageTag(ctx, sourceRef, targetRef); err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("image tag: %w", err)
 	}
 
 	pushBody, err := cli.ImagePush(ctx, targetRef, image.PushOptions{})
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("image push: %w", err)
 	}
 	if _, err := io.Copy(io.Discard, pushBody); err != nil {
 		_ = pushBody.Close()
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("drain image push response: %w", err)
 	}
 	if err := pushBody.Close(); err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("close image push response: %w", err)
 	}
 
 	return s.db.Queries.UpdateChallengeArtifact(ctx, sqlc.UpdateChallengeArtifactParams{

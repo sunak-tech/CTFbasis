@@ -45,3 +45,54 @@ CTFd は「スコアボード・フラグ受付・チーム管理」に専念さ
 - 🔧 TTL cleanup worker
 
 詳細は [アーキテクチャ](architecture.md) を参照。
+
+
+Phase 0：基盤セットアップ（先にやる）
+GitHubリポジトリ作成、上記構成でディレクトリ骨格だけ作る
+
+.gitignore（Python / Node / k8s secrets 除外）
+
+k3d でローカルクラスタ起動確認
+
+Traefik内蔵の動作確認（kubectl get pods -n kube-system）
+
+challenge-base-images 3種類をビルドして動作確認
+
+Phase 1：API骨格
+FastAPI プロジェクト初期化
+
+PostgreSQL / Redis を k8s/system に定義
+
+DBスキーマ設計（challenges / instances / users）
+
+認証（JWT）
+
+RuntimeDriver 抽象クラスだけ先に切る
+
+Phase 2：共通インスタンス系（簡単な方から）
+shared_web 実装（固定Deployment + Traefik IngressRoute）
+
+shared_tcp 実装（Pwn、socat/xinetd）
+
+Phase 3：専用インスタンス系（k8s本番）
+per_user_web 実装（Namespace動的生成 + IngressRoute）
+
+per_user_ssh 実装（動的パスワード生成 + NodePort）
+
+NetworkPolicy でnamespace間隔離
+
+TTL cleanup worker
+
+Phase 4：フロントエンド
+作成者GUI（チャレンジ登録、イメージアップロード）
+
+プレイヤーGUI（インスタンス起動・接続情報表示）
+
+管理者画面（全インスタンス一覧、強制破棄）
+
+Phase 5：仕上げ
+scripts/setup-k3s.sh で1コマンドセットアップ
+
+challenge-author-guide.md 執筆
+
+boot2root用VMランタイム（余裕があれば）
