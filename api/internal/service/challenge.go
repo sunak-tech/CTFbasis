@@ -143,7 +143,7 @@ func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID strin
 	composeHash := hex.EncodeToString(hash.Sum(nil))
 	sourceRef, err := readSourceReferenceFromDockerSave(tempPath)
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("read source ref: %w", err)
 	}
 
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
@@ -158,7 +158,7 @@ func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID strin
 	loadResp, err := cli.ImageLoad(ctx, loadFile, true)
 	loadFile.Close()
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("image load: %w", err)
 	}
 	if _, err := io.Copy(io.Discard, loadResp.Body); err != nil {
 		_ = loadResp.Body.Close()
@@ -175,7 +175,7 @@ func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID strin
 
 	pushBody, err := cli.ImagePush(ctx, targetRef, image.PushOptions{})
 	if err != nil {
-		return sqlc.Challenge{}, err
+		return sqlc.Challenge{}, fmt.Errorf("image push: %w", err)
 	}
 	if _, err := io.Copy(io.Discard, pushBody); err != nil {
 		_ = pushBody.Close()
