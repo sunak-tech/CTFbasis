@@ -38,8 +38,9 @@ type Config struct {
 	SSHPortRangeStart   int
 	SSHPortRangeEnd     int
 
-	InternalAPIToken string
-	AllowedOrigins   []string
+	InternalAPIToken   string
+	InternalAPIBaseURL string
+	AllowedOrigins     []string
 
 	Port string
 }
@@ -76,8 +77,9 @@ func Load() (*Config, error) {
 		SSHPortRangeStart:   getEnvInt("SSH_PORT_RANGE_START", 32000),
 		SSHPortRangeEnd:     getEnvInt("SSH_PORT_RANGE_END", 32767),
 
-		InternalAPIToken: getEnv("INTERNAL_API_TOKEN", "changeme"),
-		AllowedOrigins:   getEnvSlice("ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
+		InternalAPIToken:   getEnv("INTERNAL_API_TOKEN", "changeme"),
+		InternalAPIBaseURL: getEnv("INTERNAL_API_BASE_URL", "http://challenge-api.ctf-system.svc.cluster.local:8080"),
+		AllowedOrigins:     getEnvSlice("ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
 
 		Port: getEnv("PORT", "8080"),
 	}

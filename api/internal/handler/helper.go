@@ -25,6 +25,8 @@ func respondServiceError(op string, err error) error {
 	switch {
 	case errors.Is(err, service.ErrInstanceForbidden):
 		return echo.NewHTTPError(http.StatusForbidden, "forbidden")
+	case errors.Is(err, service.ErrInstanceNotFound):
+		return echo.NewHTTPError(http.StatusNotFound, "instance not found")
 	case errors.Is(err, service.ErrRuntimeUnavailable):
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "runtime driver unavailable")
 	case errors.Is(err, service.ErrChallengeNotReady):

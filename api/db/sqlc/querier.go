@@ -41,6 +41,7 @@ type Querier interface {
 	UpdateInstanceConnection(ctx context.Context, arg UpdateInstanceConnectionParams) (Instance, error)
 	UpdateInstancePhase(ctx context.Context, arg UpdateInstancePhaseParams) (Instance, error)
 	UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) (User, error)
+	UpsertSSHCredentials(ctx context.Context, arg UpsertSSHCredentialsParams) (SshCredential, error)
 }
 
 var _ Querier = (*Queries)(nil)

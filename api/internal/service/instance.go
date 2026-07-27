@@ -9,12 +9,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
+	"github.com/sunak-tech/CTFbasis/api/internal/auth"
 	"github.com/sunak-tech/CTFbasis/api/internal/config"
 	"github.com/sunak-tech/CTFbasis/api/internal/db"
 	"github.com/sunak-tech/CTFbasis/api/internal/runtime"
 )
 
-const pgUniqueViolation = "23505"
+const (
+	pgUniqueViolation     = "23505"
+	pgForeignKeyViolation = "23503"
+)
 
 // allocateTCPPortMaxAttempts はポート割当の競合リトライ回数の上限。
 const allocateTCPPortMaxAttempts = 5
@@ -24,7 +28,16 @@ var (
 	ErrInstanceForbidden  = errors.New("instance belongs to another user")
 	ErrChallengeNotReady  = errors.New("challenge is not ready to spawn (missing image/port or unpublished)")
 	ErrNoFreeTCPPort      = errors.New("no free tcp port available in configured range")
+	ErrInstanceNotFound   = errors.New("instance not found")
 )
+
+// InstanceView は GetInstance のレスポンス。ssh/boot2root チャレンジでは
+// 初回取得時のみ SSHUsername/SSHPassword を含む（以降は空文字＝JSON省略）。
+type InstanceView struct {
+	sqlc.Instance
+	SSHUsername string `json:"ssh_username,omitempty"`
+	SSHPassword string `json:"ssh_password,omitempty"`
+}
 
 type InstanceService struct {
 	db     *db.DB
@@ -108,17 +121,29 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 
 	var nodePort int
 	var portAllocated bool
-	if challengeType == runtime.TypePwn {
-		allocated, err := s.allocateTCPPort(ctx, instance.ID)
+	if start, end, ok := portRangeFor(challengeType, s.cfg); ok {
+		allocated, err := s.allocatePort(ctx, instance.ID, start, end)
 		if err != nil {
 			_, _ = s.db.Queries.UpdateInstancePhase(ctx, sqlc.UpdateInstancePhaseParams{
 				ID:    instance.ID,
 				Phase: "terminated",
 			})
-			return sqlc.Instance{}, fmt.Errorf("allocate tcp port: %w", err)
+			return sqlc.Instance{}, fmt.Errorf("allocate port: %w", err)
 		}
 		nodePort = int(allocated)
 		portAllocated = true
+	}
+
+	var envVars map[string]string
+	if challengeType == runtime.TypeSSH || challengeType == runtime.TypeBoot2Root {
+		// ssh-base 系イメージの entrypoint.sh はこの3変数だけを読んで
+		// パスワード生成後に内部APIへ資格情報を通知する（ConfigMapや
+		// command上書きは不要。challenge-base-images/ssh-base 参照）。
+		envVars = map[string]string{
+			"INSTANCE_ID":        instance.ID.String(),
+			"INTERNAL_API_URL":   s.cfg.InternalAPIBaseURL,
+			"INTERNAL_API_TOKEN": s.cfg.InternalAPIToken,
+		}
 	}
 
 	conn, err := s.driver.Spawn(ctx, runtime.SpawnRequest{
@@ -129,6 +154,7 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 		Image:          challenge.Image.String,
 		InternalPort:   int(challenge.InternalPort.Int32),
 		TTLSeconds:     ttlSeconds,
+		EnvVars:        envVars,
 		ResourceCPU:    challenge.ResourceCpu,
 		ResourceMemory: challenge.ResourceMemory,
 		NodePort:       nodePort,
@@ -158,9 +184,43 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 	return updated, nil
 }
 
-func (s *InstanceService) GetInstance(ctx context.Context, instanceID, userID string) (sqlc.Instance, error) {
+// GetInstance はインスタンス情報を返す。ssh/boot2root チャレンジでは、
+// entrypoint がまだ登録していなければ資格情報は付かず、登録済みで
+// plain_password が残っていれば一度だけ SSHUsername/SSHPassword に載せて
+// ConsumeSSHPlainPassword で NULL 化する（以降は返さない）。
+func (s *InstanceService) GetInstance(ctx context.Context, instanceID, userID string) (InstanceView, error) {
 	instance, _, err := s.getOwnedInstance(ctx, instanceID, userID)
-	return instance, err
+	if err != nil {
+		return InstanceView{}, err
+	}
+	view := InstanceView{Instance: instance}
+
+	challenge, err := s.db.Queries.GetChallenge(ctx, instance.ChallengeID)
+	if err != nil {
+		return InstanceView{}, fmt.Errorf("challenge not found: %w", err)
+	}
+	challengeType := runtime.ChallengeType(challenge.Type)
+	if challengeType != runtime.TypeSSH && challengeType != runtime.TypeBoot2Root {
+		return view, nil
+	}
+
+	creds, err := s.db.Queries.GetSSHCredentials(ctx, instance.ID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return view, nil // entrypoint がまだ資格情報を登録していない
+		}
+		return InstanceView{}, fmt.Errorf("get ssh credentials: %w", err)
+	}
+
+	if creds.PlainPassword.Valid {
+		view.SSHUsername = creds.Username
+		view.SSHPassword = creds.PlainPassword.String
+		if _, err := s.db.Queries.ConsumeSSHPlainPassword(ctx, instance.ID); err != nil {
+			return InstanceView{}, fmt.Errorf("consume ssh plain password: %w", err)
+		}
+	}
+
+	return view, nil
 }
 
 func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userID string) error {
@@ -228,10 +288,25 @@ func (s *InstanceService) RestartInstance(ctx context.Context, instanceID, userI
 	})
 }
 
-// allocateTCPPort は config.TCPPortRangeStart〜TCPPortRangeEnd の範囲内で
-// 未使用のポートを選び、tcp_port_allocations に確保する。同時リクエストと
-// 競合した場合（UNIQUE制約違反）は候補を選び直して数回リトライする。
-func (s *InstanceService) allocateTCPPort(ctx context.Context, instanceID uuid.UUID) (int32, error) {
+// portRangeFor はチャレンジタイプごとのポート割当レンジを返す。
+// pwn は TCP_PORT_RANGE、ssh/boot2root は SSH_PORT_RANGE を使う。
+// tcp_port_allocations テーブルは共用だがレンジが重ならないため衝突しない。
+// ok=false はそのタイプがポート割当を必要としないことを示す。
+func portRangeFor(t runtime.ChallengeType, cfg *config.Config) (start, end int, ok bool) {
+	switch t {
+	case runtime.TypePwn:
+		return cfg.TCPPortRangeStart, cfg.TCPPortRangeEnd, true
+	case runtime.TypeSSH, runtime.TypeBoot2Root:
+		return cfg.SSHPortRangeStart, cfg.SSHPortRangeEnd, true
+	default:
+		return 0, 0, false
+	}
+}
+
+// allocatePort は [start, end] の範囲内で未使用のポートを選び、
+// tcp_port_allocations に確保する。同時リクエストと競合した場合
+// （UNIQUE制約違反）は候補を選び直して数回リトライする。
+func (s *InstanceService) allocatePort(ctx context.Context, instanceID uuid.UUID, start, end int) (int32, error) {
 	for attempt := 0; attempt < allocateTCPPortMaxAttempts; attempt++ {
 		used, err := s.db.Queries.ListAllocatedPorts(ctx)
 		if err != nil {
@@ -243,7 +318,7 @@ func (s *InstanceService) allocateTCPPort(ctx context.Context, instanceID uuid.U
 		}
 
 		var candidate int32 = -1
-		for port := s.cfg.TCPPortRangeStart; port <= s.cfg.TCPPortRangeEnd; port++ {
+		for port := start; port <= end; port++ {
 			if _, taken := usedSet[int32(port)]; !taken {
 				candidate = int32(port)
 				break
@@ -265,8 +340,40 @@ func (s *InstanceService) allocateTCPPort(ctx context.Context, instanceID uuid.U
 		if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolation {
 			continue // 競合。次の試行で選び直す。
 		}
-		return 0, fmt.Errorf("allocate tcp port: %w", err)
+		return 0, fmt.Errorf("allocate port: %w", err)
 	}
 
 	return 0, ErrNoFreeTCPPort
+}
+
+// RegisterSSHCredentials は ssh/boot2root コンテナの entrypoint から
+// 内部API経由で呼ばれ、生成済みパスワードを bcrypt ハッシュ化して保存する。
+// Restart 等でコンテナが再起動すると entrypoint は新しいパスワードを再登録
+// するため、二重登録は正常系として冪等に上書きする（UpsertSSHCredentials）。
+func (s *InstanceService) RegisterSSHCredentials(ctx context.Context, instanceID, username, password string) error {
+	instanceUUID, err := uuid.Parse(instanceID)
+	if err != nil {
+		return fmt.Errorf("parse instance id: %w", err)
+	}
+
+	hashed, err := auth.HashPassword(password)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+
+	_, err = s.db.Queries.UpsertSSHCredentials(ctx, sqlc.UpsertSSHCredentialsParams{
+		InstanceID:     instanceUUID,
+		Username:       username,
+		HashedPassword: hashed,
+		PlainPassword:  sql.NullString{String: password, Valid: true},
+	})
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgForeignKeyViolation {
+			return ErrInstanceNotFound
+		}
+		return fmt.Errorf("upsert ssh credentials: %w", err)
+	}
+
+	return nil
 }

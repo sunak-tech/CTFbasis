@@ -93,7 +93,6 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 	admin.GET("/stats", h.AdminStats)
 
 	// 内部API（InternalToken で保護）
-	// TODO: RegisterInstanceCredentials を実装する
 	internal := e.Group("/internal", appmiddleware.InternalToken(cfg.InternalAPIToken))
 	internalInstances := internal.Group("/instances")
 	internalInstances.POST("/:id/credentials", h.RegisterInstanceCredentials)

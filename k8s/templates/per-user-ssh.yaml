@@ -1,39 +1,31 @@
-# SSH権限昇格インスタンス テンプレート
-# 変数: USER_ID, CHALL_ID, IMAGE, NODE_PORT, EXPIRES_AT
+# SSH権限昇格インスタンス テンプレート（ドキュメント用途。driver はこの
+# YAMLをパースせず client-go でオブジェクトを直接構築する。実装参照:
+# api/internal/runtime/k8s/driver.go の spawnSSH/reconcileDeployment/
+# reconcileSSHNetworkPolicy/reconcileNodePortService）
+#
+# 変数: INSTANCE_ID, USER_ID, CHALL_ID, IMAGE, INTERNAL_PORT, NODE_PORT, EXPIRES_AT
+#
+# ベースイメージ（challenge-base-images/ssh-base）は Dockerfile 側で
+# ENTRYPOINT ["/entrypoint.sh"] 済みで、entrypoint.sh が自前でパスワード
+# 生成・chpasswd・内部APIへの資格情報通知（INSTANCE_ID/INTERNAL_API_URL/
+# INTERNAL_API_TOKEN を読む）・sshd 起動までを行う。そのため driver 側では
+# ConfigMap の注入や command の上書きは不要で、環境変数を渡すだけでよい。
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: inst-{{ USER_ID }}-{{ CHALL_ID }}
+  name: inst-{{ INSTANCE_ID }}
   labels:
     ctf/type: per-user-ssh
     ctf/user: "{{ USER_ID }}"
     ctf/challenge: "{{ CHALL_ID }}"
     ctf/expires-at: "{{ EXPIRES_AT }}"
 ---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ssh-init
-  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
-data:
-  entrypoint.sh: |
-    #!/bin/sh
-    # ランダムパスワード生成
-    PASSWORD=$(tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c 16)
-    echo "ctf:${PASSWORD}" | chpasswd
-    # 認証情報を API に通知
-    curl -s -X POST "http://challenge-api.ctf-system.svc.cluster.local/internal/instances/${INSTANCE_ID}/credentials" \
-      -H "Content-Type: application/json" \
-      -H "X-Internal-Token: ${INTERNAL_API_TOKEN}" \
-      -d "{\"password\": \"${PASSWORD}\"}"
-    exec /usr/sbin/sshd -D -e
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: challenge
-  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+  namespace: inst-{{ INSTANCE_ID }}
 spec:
   replicas: 1
   selector:
@@ -45,23 +37,17 @@ spec:
         app: challenge
     spec:
       containers:
-      - name: ssh-challenge
+      - name: challenge
         image: {{ IMAGE }}
         ports:
-        - containerPort: 22
+        - containerPort: {{ INTERNAL_PORT }}
         env:
         - name: INSTANCE_ID
-          value: "inst-{{ USER_ID }}-{{ CHALL_ID }}"
+          value: "{{ INSTANCE_ID }}"
+        - name: INTERNAL_API_URL
+          value: "{{ INTERNAL_API_URL }}"
         - name: INTERNAL_API_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: internal-api-token
-              key: token
-        command: ["/bin/sh", "/entrypoint.sh"]
-        volumeMounts:
-        - name: init-script
-          mountPath: /entrypoint.sh
-          subPath: entrypoint.sh
+          value: "{{ INTERNAL_API_TOKEN }}"
         resources:
           limits:
             cpu: "500m"
@@ -69,40 +55,38 @@ spec:
           requests:
             cpu: "100m"
             memory: "128Mi"
-      volumes:
-      - name: init-script
-        configMap:
-          name: ssh-init
-          defaultMode: 0755
       automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: challenge
-  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+  namespace: inst-{{ INSTANCE_ID }}
 spec:
   type: NodePort
   selector:
     app: challenge
   ports:
-  - port: 22
-    targetPort: 22
+  - port: {{ INTERNAL_PORT }}
+    targetPort: {{ INTERNAL_PORT }}
     nodePort: {{ NODE_PORT }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: isolate
-  namespace: inst-{{ USER_ID }}-{{ CHALL_ID }}
+  name: challenge
+  namespace: inst-{{ INSTANCE_ID }}
 spec:
-  podSelector: {}
+  podSelector:
+    matchLabels:
+      app: challenge
   policyTypes:
   - Ingress
   - Egress
   ingress:
   - ports:
-    - port: 22
+    - port: {{ INTERNAL_PORT }}
+      protocol: TCP
   egress:
   - to:
     - namespaceSelector:
@@ -111,10 +95,12 @@ spec:
     ports:
     - port: 53
       protocol: UDP
-    # API への認証情報通知のみ許可
+    - port: 53
+      protocol: TCP
+  # 資格情報登録コールバック用に ctf-system への egress を許可。
+  # ctf-system 側の実ポートを確定できないため、ポートでは絞らず
+  # namespace 単位で許可する。
   - to:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: ctf-system
-    ports:
-    - port: 8000

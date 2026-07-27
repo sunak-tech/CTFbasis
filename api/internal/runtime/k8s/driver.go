@@ -27,7 +27,7 @@ import (
 
 const sharedNamespace = "ctf-shared"
 
-// perUserResourceName は per-user Namespace (inst-<userID>-<challengeID>) 内で
+// perUserResourceName は per-user Namespace (inst-<instanceID>) 内で
 // 使う Deployment/Service/NetworkPolicy の固定名。Namespace 自体で一意性が
 // 担保されるため、k8s/templates/per-user-*.yaml と同じ "challenge" を使う。
 const perUserResourceName = "challenge"
@@ -84,8 +84,21 @@ func (d *Driver) Spawn(ctx context.Context, req runtime.SpawnRequest) (*runtime.
 		return d.spawnWebShared(ctx, req)
 	case runtime.TypePwn:
 		return d.spawnPwn(ctx, req)
+	case runtime.TypeSSH, runtime.TypeBoot2Root:
+		return d.spawnSSH(ctx, req)
 	default:
 		return nil, ErrNotImplemented
+	}
+}
+
+// isPerUserNamespaceType は per-user Namespace (inst-<instanceID>) 方式の
+// チャレンジタイプかどうかを返す。Destroy/Status/Restart の対象特定に使う。
+func isPerUserNamespaceType(t runtime.ChallengeType) bool {
+	switch t {
+	case runtime.TypePwn, runtime.TypeSSH, runtime.TypeBoot2Root:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -172,8 +185,62 @@ func (d *Driver) spawnPwn(ctx context.Context, req runtime.SpawnRequest) (conn *
 	}, nil
 }
 
+// spawnSSH は ssh/boot2root チャレンジ用の per-user インスタンスを生成する。
+// ベースイメージ（challenge-base-images/ssh-base）は自前でパスワード生成と
+// 内部APIへの資格情報通知を行うため、driver は ConfigMap や command 上書きを
+// 行わず、req.EnvVars（INSTANCE_ID/INTERNAL_API_URL/INTERNAL_API_TOKEN、
+// service層が設定）を渡すだけでよい。Namespace/Deployment/Service の作り方は
+// spawnPwn と同一（reconcileDeployment/reconcileNodePortService を共用）。
+func (d *Driver) spawnSSH(ctx context.Context, req runtime.SpawnRequest) (conn *runtime.ConnectionInfo, err error) {
+	if req.Image == "" {
+		return nil, errors.New("image is required")
+	}
+	if req.InternalPort <= 0 {
+		return nil, errors.New("internal port is required")
+	}
+	if req.NodePort <= 0 {
+		return nil, errors.New("node port is required")
+	}
+
+	namespace := instanceNamespace(req.InstanceID)
+	labels := map[string]string{
+		"ctf/type":      "per-user-ssh",
+		"ctf/user":      req.UserID,
+		"ctf/challenge": req.ChallengeID,
+	}
+	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
+		return nil, err
+	}
+
+	// 途中で失敗した場合、この spawn 試行が触った Namespace ごと片付ける
+	// （spawnPwn と同じ方針。詳細はそちらのコメント参照）。
+	defer func() {
+		if err != nil {
+			d.cleanupNamespace(namespace)
+		}
+	}()
+
+	if err = d.reconcileDeployment(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+	if err = d.reconcileSSHNetworkPolicy(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+	if err = d.reconcileNodePortService(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+
+	return &runtime.ConnectionInfo{
+		Type:     runtime.ConnectionTypeSSH,
+		Host:     d.baseDomain,
+		Port:     req.NodePort,
+		Username: "ctf",
+		Command:  fmt.Sprintf("ssh ctf@%s -p %d", d.baseDomain, req.NodePort),
+	}, nil
+}
+
 func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
-	if ref.ChallengeType == runtime.TypePwn {
+	if isPerUserNamespaceType(ref.ChallengeType) {
 		namespace := instanceNamespace(ref.InstanceID)
 		propagation := metav1.DeletePropagationForeground
 		err := d.client.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{PropagationPolicy: &propagation})
@@ -198,7 +265,7 @@ func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
 func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.InstanceStatus, error) {
 	namespace := sharedNamespace
 	name := challengeName(ref.InstanceID)
-	if ref.ChallengeType == runtime.TypePwn {
+	if isPerUserNamespaceType(ref.ChallengeType) {
 		namespace = instanceNamespace(ref.InstanceID)
 		name = perUserResourceName
 	}
@@ -239,7 +306,7 @@ func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.
 func (d *Driver) Restart(ctx context.Context, ref runtime.InstanceRef) error {
 	namespace := sharedNamespace
 	name := challengeName(ref.InstanceID)
-	if ref.ChallengeType == runtime.TypePwn {
+	if isPerUserNamespaceType(ref.ChallengeType) {
 		namespace = instanceNamespace(ref.InstanceID)
 		name = perUserResourceName
 	}
@@ -458,6 +525,43 @@ func (d *Driver) reconcilePwnNetworkPolicy(ctx context.Context, namespace, name 
 				},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: protocolPtr(corev1.ProtocolUDP), Port: intstrPtr(53)}, {Protocol: protocolPtr(corev1.ProtocolTCP), Port: intstrPtr(53)}},
 			}},
+		},
+	}
+
+	return d.applyNetworkPolicy(ctx, namespace, networkPolicy)
+}
+
+// reconcileSSHNetworkPolicy は ssh/boot2root 用。pwn 用と同じく Ingress を
+// req.InternalPort のみに絞るが、entrypoint が起動時に資格情報を内部API
+// (ctf-system namespace) へ通知するため、DNS に加えて ctf-system への
+// Egress も許可する。ctf-system 側の実ポートを確認できる manifest が
+// リポジトリに無いため、ポート番号では絞らず namespace 単位で許可する。
+func (d *Driver) reconcileSSHNetworkPolicy(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
+	networkPolicy := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: protocolPtr(corev1.ProtocolTCP), Port: intstrPtr(req.InternalPort)}},
+			}},
+			Egress: []networkingv1.NetworkPolicyEgressRule{
+				{
+					To: []networkingv1.NetworkPolicyPeer{
+						{
+							NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}},
+						},
+					},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: protocolPtr(corev1.ProtocolUDP), Port: intstrPtr(53)}, {Protocol: protocolPtr(corev1.ProtocolTCP), Port: intstrPtr(53)}},
+				},
+				{
+					To: []networkingv1.NetworkPolicyPeer{
+						{
+							NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "ctf-system"}},
+						},
+					},
+				},
+			},
 		},
 	}
 
