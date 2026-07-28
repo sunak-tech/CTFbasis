@@ -224,10 +224,17 @@ func (s *InstanceService) GetInstance(ctx context.Context, instanceID, userID st
 }
 
 func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userID string) error {
-	instance, instanceUUID, err := s.getOwnedInstance(ctx, instanceID, userID)
+	instance, _, err := s.getOwnedInstance(ctx, instanceID, userID)
 	if err != nil {
 		return err
 	}
+	return s.destroyInstance(ctx, instance)
+}
+
+// destroyInstance は所有者チェック済みの（あるいは cleanup worker のように
+// 所有者チェックが不要な）インスタンスの破棄本体。DestroyInstance と
+// DestroyExpiredInstances の両方から呼ばれる共通ロジック。
+func (s *InstanceService) destroyInstance(ctx context.Context, instance sqlc.Instance) error {
 	if s.driver == nil {
 		return ErrRuntimeUnavailable
 	}
@@ -238,14 +245,14 @@ func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userI
 	}
 
 	if _, err := s.db.Queries.UpdateInstancePhase(ctx, sqlc.UpdateInstancePhaseParams{
-		ID:    instanceUUID,
+		ID:    instance.ID,
 		Phase: "terminating",
 	}); err != nil {
 		return fmt.Errorf("update instance phase: %w", err)
 	}
 
 	ref := runtime.InstanceRef{
-		InstanceID:    instanceUUID.String(),
+		InstanceID:    instance.ID.String(),
 		ChallengeID:   instance.ChallengeID.String(),
 		UserID:        instance.UserID.String(),
 		ChallengeType: runtime.ChallengeType(challenge.Type),
@@ -255,15 +262,37 @@ func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userI
 	}
 
 	// pwn 等で割り当てたポートを解放する。対象行が無い場合は no-op。
-	if err := s.db.Queries.ReleasePort(ctx, instanceUUID); err != nil {
+	if err := s.db.Queries.ReleasePort(ctx, instance.ID); err != nil {
 		return fmt.Errorf("release tcp port: %w", err)
 	}
 
 	_, err = s.db.Queries.UpdateInstancePhase(ctx, sqlc.UpdateInstancePhaseParams{
-		ID:    instanceUUID,
+		ID:    instance.ID,
 		Phase: "terminated",
 	})
 	return err
+}
+
+// DestroyExpiredInstances は cleanup worker から呼ばれる。TTL を過ぎた
+// インスタンスを列挙し、所有者チェックなしで destroyInstance にかける。
+// 1件の失敗が残りをブロックしないよう、エラーは集約して継続する。
+func (s *InstanceService) DestroyExpiredInstances(ctx context.Context) (int, error) {
+	expired, err := s.db.Queries.ListExpiredInstances(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list expired instances: %w", err)
+	}
+
+	var destroyed int
+	var errs []error
+	for _, instance := range expired {
+		if err := s.destroyInstance(ctx, instance); err != nil {
+			errs = append(errs, fmt.Errorf("instance %s: %w", instance.ID, err))
+			continue
+		}
+		destroyed++
+	}
+
+	return destroyed, errors.Join(errs...)
 }
 
 func (s *InstanceService) RestartInstance(ctx context.Context, instanceID, userID string) error {

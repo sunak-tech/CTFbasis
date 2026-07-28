@@ -14,7 +14,10 @@ import (
 	"github.com/sunak-tech/CTFbasis/api/internal/service"
 )
 
-func New(cfg *config.Config, d *db.DB) *echo.Echo {
+// New は Echo インスタンスを構築する。呼び出し元（main.go）が cleanup worker
+// 等のバックグラウンド処理に同じ InstanceService を再利用できるよう、
+// 構築済みの *service.InstanceService もあわせて返す。
+func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	// --- Runtime Driver 初期化 ---
 	driver, err := k8sdriver.New(cfg)
 	if err != nil {
@@ -97,5 +100,5 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 	internalInstances := internal.Group("/instances")
 	internalInstances.POST("/:id/credentials", h.RegisterInstanceCredentials)
 
-	return e
+	return e, is
 }
