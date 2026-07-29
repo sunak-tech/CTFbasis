@@ -1,0 +1,85 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { apiFetch, ApiError } from "@/lib/api-client";
+import { toInstance, type ApiInstance, type Instance } from "@/lib/types";
+import { listKnownInstances, forgetInstance } from "@/lib/instance-tracker";
+import { InstanceStatusBadge } from "@/components/InstanceStatusBadge";
+import { ConnectionInfo } from "@/components/ConnectionInfo";
+
+// 「自分のinstance一覧」を返すAPIが無いため、このブラウザで起動した
+// instance（localStorageに記録済みのID）だけを引き直す簡易版。
+export default function InstancesPage() {
+  const [instances, setInstances] = useState<Instance[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  async function reload() {
+    setLoading(true);
+    setError(null);
+    const known = listKnownInstances();
+    const results: Instance[] = [];
+    for (const k of known) {
+      try {
+        const raw = await apiFetch<ApiInstance>(`/api/instances/${k.instanceId}`);
+        results.push(toInstance(raw));
+      } catch (err) {
+        // 404等で引けなくなったものはローカルの追跡対象から外す
+        if (err instanceof ApiError && err.status === 404) {
+          forgetInstance(k.instanceId);
+        }
+      }
+    }
+    setInstances(results);
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    // マウント時にlocalStorageのキャッシュを引き直して一覧を取得する、
+    // 意図した初回fetch。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    reload();
+  }, []);
+
+  async function handleDestroy(instanceId: string) {
+    setError(null);
+    try {
+      await apiFetch(`/api/instances/${instanceId}`, { method: "DELETE" });
+      forgetInstance(instanceId);
+      await reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "破棄に失敗しました");
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-4">
+      <h1 className="text-2xl font-semibold">My Instances</h1>
+      <p className="text-sm text-black/60 dark:text-white/60">
+        このブラウザで起動したインスタンスのみ表示されます。パスワードは初回（インスタンス起動直後の画面）でのみ表示されます。
+      </p>
+
+      {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {loading && <p>読み込み中...</p>}
+      {!loading && instances.length === 0 && <p>起動中のインスタンスはありません。</p>}
+
+      <div className="space-y-4">
+        {instances.map((instance) => (
+          <div key={instance.id} className="space-y-3 rounded-lg border border-black/10 p-4 dark:border-white/15">
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-black/60 dark:text-white/60">{instance.id}</span>
+              <InstanceStatusBadge phase={instance.phase} />
+            </div>
+            <ConnectionInfo instance={instance} />
+            <button
+              onClick={() => handleDestroy(instance.id)}
+              className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/40"
+            >
+              破棄
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

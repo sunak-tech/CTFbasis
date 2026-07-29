@@ -22,6 +22,7 @@ func (h *Handler) ListChallenges(c echo.Context) error {
 func (h *Handler) GetChallenge(c echo.Context) error {
 	id := c.Param("id")
 	role, _ := c.Get(middleware.CtxRole).(string)
+	userID, _ := c.Get(middleware.CtxUserID).(string)
 
 	challengeUUID, err := parseUUID(id)
 	if err != nil {
@@ -33,7 +34,8 @@ func (h *Handler) GetChallenge(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "challenge not found")
 	}
 
-	if !challenge.Published && role != "admin" {
+	// 未公開でも、作者本人と admin は自分の draft を見られる。
+	if !challenge.Published && role != "admin" && challenge.AuthorID.String() != userID {
 		return echo.NewHTTPError(http.StatusNotFound, "challenge not found")
 	}
 
