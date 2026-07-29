@@ -39,3 +39,6 @@ RETURNING *;
 
 -- name: DeleteChallenge :exec
 DELETE FROM challenges WHERE id = $1;
+
+-- name: CountChallengesByPublished :many
+SELECT published, COUNT(*) AS count FROM challenges GROUP BY published;

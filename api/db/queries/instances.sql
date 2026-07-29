@@ -20,6 +20,30 @@ ORDER BY created_at DESC;
 -- name: ListInstancesByUser :many
 SELECT * FROM instances WHERE user_id = $1 ORDER BY created_at DESC;
 
+-- name: ListAllInstances :many
+SELECT * FROM instances ORDER BY created_at DESC;
+
+-- name: ListInstancesByChallenge :many
+SELECT * FROM instances WHERE challenge_id = $1 ORDER BY created_at DESC;
+
+-- name: DeleteInstancesByChallenge :exec
+DELETE FROM instances WHERE challenge_id = $1;
+
+-- name: CountRunningInstances :one
+SELECT COUNT(*) FROM instances WHERE phase = 'running';
+
+-- name: CountActiveInstancesByUser :one
+SELECT COUNT(*) FROM instances
+WHERE user_id = $1
+  AND phase NOT IN ('terminating', 'terminated');
+
+-- name: CountInstancesByChallengeType :many
+SELECT c.type AS challenge_type, COUNT(i.id) AS count
+FROM instances i
+JOIN challenges c ON c.id = i.challenge_id
+WHERE i.phase NOT IN ('terminating', 'terminated')
+GROUP BY c.type;
+
 -- name: UpdateInstancePhase :one
 UPDATE instances SET phase = $2 WHERE id = $1
 RETURNING *;

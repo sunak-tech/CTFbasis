@@ -12,6 +12,66 @@ import (
 	"github.com/google/uuid"
 )
 
+const countActiveInstancesByUser = `-- name: CountActiveInstancesByUser :one
+SELECT COUNT(*) FROM instances
+WHERE user_id = $1
+  AND phase NOT IN ('terminating', 'terminated')
+`
+
+func (q *Queries) CountActiveInstancesByUser(ctx context.Context, userID uuid.UUID) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveInstancesByUser, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countInstancesByChallengeType = `-- name: CountInstancesByChallengeType :many
+SELECT c.type AS challenge_type, COUNT(i.id) AS count
+FROM instances i
+JOIN challenges c ON c.id = i.challenge_id
+WHERE i.phase NOT IN ('terminating', 'terminated')
+GROUP BY c.type
+`
+
+type CountInstancesByChallengeTypeRow struct {
+	ChallengeType string `json:"challenge_type"`
+	Count         int64  `json:"count"`
+}
+
+func (q *Queries) CountInstancesByChallengeType(ctx context.Context) ([]CountInstancesByChallengeTypeRow, error) {
+	rows, err := q.db.QueryContext(ctx, countInstancesByChallengeType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountInstancesByChallengeTypeRow
+	for rows.Next() {
+		var i CountInstancesByChallengeTypeRow
+		if err := rows.Scan(&i.ChallengeType, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countRunningInstances = `-- name: CountRunningInstances :one
+SELECT COUNT(*) FROM instances WHERE phase = 'running'
+`
+
+func (q *Queries) CountRunningInstances(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRunningInstances)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createInstance = `-- name: CreateInstance :one
 INSERT INTO instances (challenge_id, user_id, expires_at)
 VALUES ($1, $2, NOW() + ($3 || ' seconds')::INTERVAL)
@@ -40,6 +100,15 @@ func (q *Queries) CreateInstance(ctx context.Context, arg CreateInstanceParams) 
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const deleteInstancesByChallenge = `-- name: DeleteInstancesByChallenge :exec
+DELETE FROM instances WHERE challenge_id = $1
+`
+
+func (q *Queries) DeleteInstancesByChallenge(ctx context.Context, challengeID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, deleteInstancesByChallenge, challengeID)
+	return err
 }
 
 const getActiveInstanceByUserAndChallenge = `-- name: GetActiveInstanceByUserAndChallenge :one
@@ -134,6 +203,44 @@ func (q *Queries) ListActiveInstances(ctx context.Context) ([]Instance, error) {
 	return items, nil
 }
 
+const listAllInstances = `-- name: ListAllInstances :many
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances ORDER BY created_at DESC
+`
+
+func (q *Queries) ListAllInstances(ctx context.Context) ([]Instance, error) {
+	rows, err := q.db.QueryContext(ctx, listAllInstances)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Instance
+	for rows.Next() {
+		var i Instance
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChallengeID,
+			&i.UserID,
+			&i.Phase,
+			&i.ConnType,
+			&i.ConnUrl,
+			&i.ConnHost,
+			&i.ConnPort,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredInstances = `-- name: ListExpiredInstances :many
 SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances
 WHERE expires_at < NOW()
@@ -142,6 +249,44 @@ WHERE expires_at < NOW()
 
 func (q *Queries) ListExpiredInstances(ctx context.Context) ([]Instance, error) {
 	rows, err := q.db.QueryContext(ctx, listExpiredInstances)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Instance
+	for rows.Next() {
+		var i Instance
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChallengeID,
+			&i.UserID,
+			&i.Phase,
+			&i.ConnType,
+			&i.ConnUrl,
+			&i.ConnHost,
+			&i.ConnPort,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstancesByChallenge = `-- name: ListInstancesByChallenge :many
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances WHERE challenge_id = $1 ORDER BY created_at DESC
+`
+
+func (q *Queries) ListInstancesByChallenge(ctx context.Context, challengeID uuid.UUID) ([]Instance, error) {
+	rows, err := q.db.QueryContext(ctx, listInstancesByChallenge, challengeID)
 	if err != nil {
 		return nil, err
 	}

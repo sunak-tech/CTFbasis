@@ -27,10 +27,12 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 		driver = nil
 	}
 
-	// --- ChallengeService 初期化 ---
-	cs := service.NewChallengeService(d, driver, cfg)
 	// --- instanceService 初期化 ---
 	is := service.NewInstanceService(d, driver, cfg)
+	// --- ChallengeService 初期化 ---
+	// DeleteChallenge が instanceService.destroyInstance を再利用するため、
+	// instanceService を先に構築して渡す。
+	cs := service.NewChallengeService(d, driver, cfg, is)
 
 	// --- Echo セットアップ ---
 	e := echo.New()

@@ -30,6 +30,7 @@ var (
 	ErrNoFreeTCPPort             = errors.New("no free tcp port available in configured range")
 	ErrInstanceNotFound          = errors.New("instance not found")
 	ErrChallengeTypeNotSpawnable = errors.New("this challenge type does not support per-user instance spawning")
+	ErrMaxInstancesExceeded      = errors.New("maximum number of active instances per user reached")
 )
 
 // InstanceView は GetInstance のレスポンス。ssh/boot2root チャレンジでは
@@ -110,6 +111,14 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 	challengeType := runtime.ChallengeType(challenge.Type)
 	if challengeType == runtime.TypeWebShared {
 		return sqlc.Instance{}, ErrChallengeTypeNotSpawnable
+	}
+
+	activeCount, err := s.db.Queries.CountActiveInstancesByUser(ctx, userUUID)
+	if err != nil {
+		return sqlc.Instance{}, fmt.Errorf("count active instances: %w", err)
+	}
+	if int(activeCount) >= s.cfg.MaxInstancesPerUser {
+		return sqlc.Instance{}, fmt.Errorf("%w (limit: %d)", ErrMaxInstancesExceeded, s.cfg.MaxInstancesPerUser)
 	}
 
 	ttlSeconds := int(challenge.TtlSeconds)

@@ -15,3 +15,6 @@ RETURNING *;
 
 -- name: ListUsers :many
 SELECT * FROM users ORDER BY created_at DESC;
+
+-- name: CountUsers :one
+SELECT COUNT(*) FROM users;

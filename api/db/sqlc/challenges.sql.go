@@ -12,6 +12,38 @@ import (
 	"github.com/google/uuid"
 )
 
+const countChallengesByPublished = `-- name: CountChallengesByPublished :many
+SELECT published, COUNT(*) AS count FROM challenges GROUP BY published
+`
+
+type CountChallengesByPublishedRow struct {
+	Published bool  `json:"published"`
+	Count     int64 `json:"count"`
+}
+
+func (q *Queries) CountChallengesByPublished(ctx context.Context) ([]CountChallengesByPublishedRow, error) {
+	rows, err := q.db.QueryContext(ctx, countChallengesByPublished)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountChallengesByPublishedRow
+	for rows.Next() {
+		var i CountChallengesByPublishedRow
+		if err := rows.Scan(&i.Published, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createChallenge = `-- name: CreateChallenge :one
 INSERT INTO challenges (title, description, category, difficulty, author_id, type)
 VALUES ($1, $2, $3, $4, $5, $6)
