@@ -9,7 +9,7 @@ import (
 )
 
 func TestHealthRoute(t *testing.T) {
-	e := New(&config.Config{
+	e, _ := New(&config.Config{
 		AllowedOrigins: []string{"http://localhost:5173"},
 		JWTSecret:      "test-secret",
 		JWTAlgorithm:   "HS256",

@@ -14,7 +14,10 @@ import (
 	"github.com/sunak-tech/CTFbasis/api/internal/service"
 )
 
-func New(cfg *config.Config, d *db.DB) *echo.Echo {
+// New は Echo インスタンスを構築する。呼び出し元（main.go）が cleanup worker
+// 等のバックグラウンド処理に同じ InstanceService を再利用できるよう、
+// 構築済みの *service.InstanceService もあわせて返す。
+func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	// --- Runtime Driver 初期化 ---
 	driver, err := k8sdriver.New(cfg)
 	if err != nil {
@@ -86,17 +89,16 @@ func New(cfg *config.Config, d *db.DB) *echo.Echo {
 
 	// admin
 	// TODO: ListAdminInstances / ListAdminUsers / CleanupAdminInstances / AdminStats を実装する
-	admin := protected.Group("/admin")
+	admin := protected.Group("/admin", appmiddleware.RequireRole("admin"))
 	admin.GET("/instances", h.ListAdminInstances)
 	admin.GET("/users", h.ListAdminUsers)
 	admin.POST("/cleanup", h.CleanupAdminInstances)
 	admin.GET("/stats", h.AdminStats)
 
 	// 内部API（InternalToken で保護）
-	// TODO: RegisterInstanceCredentials を実装する
 	internal := e.Group("/internal", appmiddleware.InternalToken(cfg.InternalAPIToken))
 	internalInstances := internal.Group("/instances")
 	internalInstances.POST("/:id/credentials", h.RegisterInstanceCredentials)
 
-	return e
+	return e, is
 }

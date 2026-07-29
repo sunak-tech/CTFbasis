@@ -68,6 +68,7 @@ func (h *Handler) UpdateChallenge(c echo.Context) error {
 	if !ok || userID == "" {
 		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
 	}
+	role, _ := c.Get(middleware.CtxRole).(string)
 
 	challengeID := c.Param("id")
 
@@ -76,10 +77,9 @@ func (h *Handler) UpdateChallenge(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 	}
 
-	challenge, err := h.ChallengeService.UpdateChallenge(c.Request().Context(), challengeID, userID, req)
+	challenge, err := h.ChallengeService.UpdateChallenge(c.Request().Context(), challengeID, userID, role, req)
 	if err != nil {
-		slog.Error("UpdateChallenge: service error", "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update challenge")
+		return respondServiceError("UpdateChallenge", err)
 	}
 
 	return c.JSON(http.StatusOK, challenge)
@@ -90,12 +90,12 @@ func (h *Handler) DeleteChallenge(c echo.Context) error {
 	if !ok || userID == "" {
 		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
 	}
+	role, _ := c.Get(middleware.CtxRole).(string)
 
 	challengeID := c.Param("id")
 
-	if err := h.ChallengeService.DeleteChallenge(c.Request().Context(), challengeID, userID); err != nil {
-		slog.Error("DeleteChallenge: service error", "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete challenge")
+	if err := h.ChallengeService.DeleteChallenge(c.Request().Context(), challengeID, userID, role); err != nil {
+		return respondServiceError("DeleteChallenge", err)
 	}
 
 	return c.NoContent(http.StatusNoContent)
@@ -105,6 +105,7 @@ func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 	if !ok || userID == "" {
 		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
 	}
+	role, _ := c.Get(middleware.CtxRole).(string)
 
 	challengeID := c.Param("id")
 
@@ -140,10 +141,9 @@ func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 	}
 	defer file.Close()
 
-	challenge, err := h.ChallengeService.UploadArtifact(c.Request().Context(), challengeID, userID, file, internalPort)
+	challenge, err := h.ChallengeService.UploadArtifact(c.Request().Context(), challengeID, userID, role, file, internalPort)
 	if err != nil {
-		slog.Error("UploadChallengeArtifact: service error", "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to upload artifact")
+		return respondServiceError("UploadChallengeArtifact", err)
 	}
 
 	return c.JSON(http.StatusOK, challenge)
@@ -154,16 +154,13 @@ func (h *Handler) PublishChallenge(c echo.Context) error {
 	if !ok || userID == "" {
 		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
 	}
+	role, _ := c.Get(middleware.CtxRole).(string)
 
 	challengeID := c.Param("id")
 
-	challenge, err := h.ChallengeService.PublishChallenge(c.Request().Context(), challengeID, userID)
+	challenge, err := h.ChallengeService.PublishChallenge(c.Request().Context(), challengeID, userID, role)
 	if err != nil {
-		if err.Error() == "challenge image is not configured" {
-			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-		}
-		slog.Error("PublishChallenge: service error", "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to publish challenge")
+		return respondServiceError("PublishChallenge", err)
 	}
 
 	return c.JSON(http.StatusOK, challenge)

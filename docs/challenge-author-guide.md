@@ -43,19 +43,38 @@ COPY ./suid-binary /usr/local/bin/vuln
 
 > ベースイメージ自体はまだビルド・push されていません。`challenge-base-images/` の Dockerfile を確認してください。
 
-## SSH チャレンジの認証情報について
+## SSH / Boot2Root チャレンジの実装要件（重要）
 
-SSH 専用インスタンスは、コンテナ起動時に自動でランダムパスワードを生成し、Internal API 経由で CTFbasis に登録します。問題作成者がパスワードを設定する必要はありません。参加者はインスタンス取得後に表示されるパスワードで SSH 接続します。
+`ssh` / `boot2root` タイプは per-user Namespace + Kubernetes **NodePort** でコンテナの `internal_port` に**素の TCP を直結**する方式で公開されます（`api/internal/runtime/k8s/driver.go` の `spawnSSH`）。CTFbasis 側は SSH プロトコルを解釈する中継やゲートウェイ（[ContainerSSH](https://containerssh.io/) のような別プロセス経由の認証・プロキシ構成など）を一切デプロイしません。そのため:
+
+- **コンテナ自身が sshd（openssh-server 等）を内蔵し、`internal_port` で直接 SSH 待ち受けする**必要があります。`challenge-base-images/ssh-base` を `FROM` するのが最も簡単です。
+- `containerssh/agent` のような「別プロセスが exec で入ってくる」前提のエージェントイメージは**単体では動作しません**（コンテナ内に SSH サーバーが存在しないため、NodePort に繋いでも `Connection refused` になります）。
+- `internal_port` は sshd が実際に listen しているポート（通常 `22`）と一致させてください。
+
+問題作成者が独自の Dockerfile を書く場合も、必ず `sshd` をフォアグラウンドで起動する `CMD`/`ENTRYPOINT`（例: `CMD ["/usr/sbin/sshd", "-D", "-e"]`）で終わるようにしてください。
+
+### 認証情報の渡し方は2パターンあります
+
+**パターンA: ランダムパスワード（`ssh-base` のデフォルト、推奨）**
+
+`challenge-base-images/ssh-base/entrypoint.sh` を使うと、コンテナ起動時に自動でランダムパスワードを生成し、Internal API 経由で CTFbasis に登録します。問題作成者がパスワードを設定する必要はありません。参加者はインスタンス取得後に表示されるパスワードで SSH 接続します。
 
 ```
 コンテナ起動
     ↓
 entrypoint.sh がランダムパスワード生成
     ↓
+INSTANCE_ID / INTERNAL_API_URL / INTERNAL_API_TOKEN を使って
 POST /internal/instances/:id/credentials で API に通知
     ↓
-参加者の画面にパスワードが表示される
+参加者の画面（GetInstance の初回レスポンス）にパスワードが表示される
 ```
+
+この3つの環境変数（`INSTANCE_ID`/`INTERNAL_API_URL`/`INTERNAL_API_TOKEN`）は `SpawnInstance` 実行時に CTFbasis が自動でコンテナに注入します。作成者側で用意する必要はありません。
+
+**パターンB: 固定クレデンシャル（権限昇格・Boot2Root 問題向け）**
+
+「まず低権限ユーザーでログインさせ、そこから root を取らせる」タイプの問題では、ユーザー名・パスワードを Dockerfile 内に固定で焼き込み、問題文（CTFd 側の説明文）に直接記載しても構いません。この場合 Internal API への通知は不要で、`RegisterInstanceCredentials` が一度も呼ばれなくてもエラーにはなりません（`GetInstance` は資格情報が無ければ何も返さず正常応答します）。
 
 ## セキュリティ制約
 

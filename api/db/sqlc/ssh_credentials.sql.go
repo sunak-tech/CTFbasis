@@ -82,3 +82,39 @@ func (q *Queries) GetSSHCredentials(ctx context.Context, instanceID uuid.UUID) (
 	)
 	return i, err
 }
+
+const upsertSSHCredentials = `-- name: UpsertSSHCredentials :one
+INSERT INTO ssh_credentials (instance_id, username, hashed_password, plain_password)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (instance_id) DO UPDATE
+SET username = EXCLUDED.username,
+    hashed_password = EXCLUDED.hashed_password,
+    plain_password = EXCLUDED.plain_password
+RETURNING id, instance_id, username, hashed_password, plain_password, created_at
+`
+
+type UpsertSSHCredentialsParams struct {
+	InstanceID     uuid.UUID      `json:"instance_id"`
+	Username       string         `json:"username"`
+	HashedPassword string         `json:"hashed_password"`
+	PlainPassword  sql.NullString `json:"plain_password"`
+}
+
+func (q *Queries) UpsertSSHCredentials(ctx context.Context, arg UpsertSSHCredentialsParams) (SshCredential, error) {
+	row := q.db.QueryRowContext(ctx, upsertSSHCredentials,
+		arg.InstanceID,
+		arg.Username,
+		arg.HashedPassword,
+		arg.PlainPassword,
+	)
+	var i SshCredential
+	err := row.Scan(
+		&i.ID,
+		&i.InstanceID,
+		&i.Username,
+		&i.HashedPassword,
+		&i.PlainPassword,
+		&i.CreatedAt,
+	)
+	return i, err
+}

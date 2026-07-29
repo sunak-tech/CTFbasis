@@ -29,9 +29,3 @@ func (h *Handler) CleanupAdminInstances(c echo.Context) error {
 func (h *Handler) AdminStats(c echo.Context) error {
 	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
 }
-
-// TODO: RegisterInstanceCredentials を実装する (POST /internal/instances/:id/credentials)
-// SSH チャレンジ用の認証情報を DB に登録する（内部API）
-func (h *Handler) RegisterInstanceCredentials(c echo.Context) error {
-	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented")
-}

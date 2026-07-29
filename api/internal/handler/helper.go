@@ -23,11 +23,15 @@ func requireUserID(c echo.Context) (string, error) {
 // respondServiceError は service 層のエラーを適切な HTTP エラーに変換する。
 func respondServiceError(op string, err error) error {
 	switch {
-	case errors.Is(err, service.ErrInstanceForbidden):
+	case errors.Is(err, service.ErrInstanceForbidden), errors.Is(err, service.ErrChallengeForbidden):
 		return echo.NewHTTPError(http.StatusForbidden, "forbidden")
+	case errors.Is(err, service.ErrInstanceNotFound):
+		return echo.NewHTTPError(http.StatusNotFound, "instance not found")
 	case errors.Is(err, service.ErrRuntimeUnavailable):
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "runtime driver unavailable")
-	case errors.Is(err, service.ErrChallengeNotReady):
+	case errors.Is(err, service.ErrChallengeNotReady),
+		errors.Is(err, service.ErrChallengeImageNotConfigured),
+		errors.Is(err, service.ErrChallengeTypeNotSpawnable):
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	default:
 		slog.Error(op+": service error", "err", err)

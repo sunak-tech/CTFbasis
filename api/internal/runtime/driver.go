@@ -64,8 +64,8 @@ type InstanceStatus struct {
 }
 
 // InstanceRef は Destroy/Status/Restart が対象インスタンスを特定するために
-// 必要な最小限の識別情報。per-user Namespace（inst-<userID>-<challengeID>）を
-// 使うチャレンジタイプは InstanceID だけでは対象を特定できないため、
+// 必要な最小限の識別情報。per-user Namespace（inst-<instanceID>）方式か
+// 共有 Namespace（ctf-shared）方式かは ChallengeType によって分岐するため、
 // ChallengeID/UserID/ChallengeType もあわせて渡す。
 type InstanceRef struct {
 	InstanceID    string

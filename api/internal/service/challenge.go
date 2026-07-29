@@ -46,8 +46,27 @@ type ChallengeService struct {
 	cfg    *config.Config
 }
 
+var (
+	ErrChallengeForbidden          = errors.New("challenge belongs to another author")
+	ErrChallengeImageNotConfigured = errors.New("challenge image is not configured")
+)
+
 func NewChallengeService(database *db.DB, driver runtime.RuntimeDriver, cfg *config.Config) *ChallengeService {
 	return &ChallengeService{db: database, driver: driver, cfg: cfg}
+}
+
+// authorizeChallengeOwner は challenge を取得し、作者本人または admin ロール
+// でなければ ErrChallengeForbidden を返す。取得済みの challenge も返すため、
+// 呼び出し側で GetChallenge を二重に呼ぶ必要はない。
+func (s *ChallengeService) authorizeChallengeOwner(ctx context.Context, challengeUUID uuid.UUID, userID, role string) (sqlc.Challenge, error) {
+	challenge, err := s.db.Queries.GetChallenge(ctx, challengeUUID)
+	if err != nil {
+		return sqlc.Challenge{}, fmt.Errorf("challenge not found: %w", err)
+	}
+	if challenge.AuthorID.String() != userID && role != "admin" {
+		return sqlc.Challenge{}, ErrChallengeForbidden
+	}
+	return challenge, nil
 }
 
 func (s *ChallengeService) CreateChallenge(ctx context.Context, userID string, req CreateChallengeRequest) (sqlc.Challenge, error) {
@@ -66,16 +85,16 @@ func (s *ChallengeService) CreateChallenge(ctx context.Context, userID string, r
 	})
 }
 
-func (s *ChallengeService) UpdateChallenge(ctx context.Context, challengeID string, userID string, req UpdateChallengeRequest) (sqlc.Challenge, error) {
+func (s *ChallengeService) UpdateChallenge(ctx context.Context, challengeID string, userID string, role string, req UpdateChallengeRequest) (sqlc.Challenge, error) {
 	challengeUUID, err := uuid.Parse(challengeID)
 	if err != nil {
 		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
 	}
 
-	// 現在の値を取得して、空フィールドはそのまま維持する
-	current, err := s.db.Queries.GetChallenge(ctx, challengeUUID)
+	// 現在の値を取得（+所有者チェック）して、空フィールドはそのまま維持する
+	current, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role)
 	if err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("challenge not found: %w", err)
+		return sqlc.Challenge{}, err
 	}
 
 	title := current.Title
@@ -104,10 +123,13 @@ func (s *ChallengeService) UpdateChallenge(ctx context.Context, challengeID stri
 	})
 }
 
-func (s *ChallengeService) DeleteChallenge(ctx context.Context, challengeID string, userID string) error {
+func (s *ChallengeService) DeleteChallenge(ctx context.Context, challengeID string, userID string, role string) error {
 	challengeUUID, err := uuid.Parse(challengeID)
 	if err != nil {
 		return fmt.Errorf("parse challenge id: %w", err)
+	}
+	if _, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role); err != nil {
+		return err
 	}
 	// NOTE: instances テーブルが ON DELETE RESTRICT のため、
 	// 稼働中インスタンスが残っている場合は DB 側でエラーになる。
@@ -115,15 +137,16 @@ func (s *ChallengeService) DeleteChallenge(ctx context.Context, challengeID stri
 	return s.db.Queries.DeleteChallenge(ctx, challengeUUID)
 }
 
-func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID string, userID string, tarball io.Reader, internalPort int) (sqlc.Challenge, error) {
-	_ = userID
-
+func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID string, userID string, role string, tarball io.Reader, internalPort int) (sqlc.Challenge, error) {
 	challengeUUID, err := uuid.Parse(challengeID)
 	if err != nil {
 		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
 	}
+	if _, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role); err != nil {
+		return sqlc.Challenge{}, err
+	}
 
-	// tempディレクトリを明示指定（環境変数依存を避ける）
+	// tempディレクトリを明示指定(環境変数依存を避ける)
 	tempDir := os.Getenv("ARTIFACT_TMP_DIR")
 	if tempDir == "" {
 		tempDir = os.TempDir()
@@ -211,12 +234,13 @@ func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID strin
 	})
 }
 
-func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID string, userID string) (sqlc.Challenge, error) {
-	_ = userID
-
+func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID string, userID string, role string) (sqlc.Challenge, error) {
 	challengeUUID, err := uuid.Parse(challengeID)
 	if err != nil {
 		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
+	}
+	if _, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role); err != nil {
+		return sqlc.Challenge{}, err
 	}
 
 	challenge, err := s.db.Queries.PublishChallenge(ctx, challengeUUID)
@@ -226,7 +250,7 @@ func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID str
 
 	if challenge.Type == string(runtime.TypeWebShared) {
 		if !challenge.Image.Valid || !challenge.InternalPort.Valid {
-			return sqlc.Challenge{}, errors.New("challenge image is not configured")
+			return sqlc.Challenge{}, ErrChallengeImageNotConfigured
 		}
 
 		ttlSeconds := int(challenge.TtlSeconds)
