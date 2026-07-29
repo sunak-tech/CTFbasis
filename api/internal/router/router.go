@@ -89,7 +89,7 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 
 	// admin
 	// TODO: ListAdminInstances / ListAdminUsers / CleanupAdminInstances / AdminStats を実装する
-	admin := protected.Group("/admin")
+	admin := protected.Group("/admin", appmiddleware.RequireRole("admin"))
 	admin.GET("/instances", h.ListAdminInstances)
 	admin.GET("/users", h.ListAdminUsers)
 	admin.POST("/cleanup", h.CleanupAdminInstances)

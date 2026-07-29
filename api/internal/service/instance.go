@@ -24,11 +24,12 @@ const (
 const allocateTCPPortMaxAttempts = 5
 
 var (
-	ErrRuntimeUnavailable = errors.New("runtime driver unavailable")
-	ErrInstanceForbidden  = errors.New("instance belongs to another user")
-	ErrChallengeNotReady  = errors.New("challenge is not ready to spawn (missing image/port or unpublished)")
-	ErrNoFreeTCPPort      = errors.New("no free tcp port available in configured range")
-	ErrInstanceNotFound   = errors.New("instance not found")
+	ErrRuntimeUnavailable        = errors.New("runtime driver unavailable")
+	ErrInstanceForbidden         = errors.New("instance belongs to another user")
+	ErrChallengeNotReady         = errors.New("challenge is not ready to spawn (missing image/port or unpublished)")
+	ErrNoFreeTCPPort             = errors.New("no free tcp port available in configured range")
+	ErrInstanceNotFound          = errors.New("instance not found")
+	ErrChallengeTypeNotSpawnable = errors.New("this challenge type does not support per-user instance spawning")
 )
 
 // InstanceView は GetInstance のレスポンス。ssh/boot2root チャレンジでは
@@ -103,6 +104,14 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 		return sqlc.Instance{}, ErrChallengeNotReady
 	}
 
+	// web_shared は Publish 時に ctf-shared へ共有インスタンスが1つ作られる
+	// 方式であり、per-user インスタンスの概念が無い。ここを通すと Publish
+	// とは別の重複 Deployment が ctf-shared に増殖してしまうため拒否する。
+	challengeType := runtime.ChallengeType(challenge.Type)
+	if challengeType == runtime.TypeWebShared {
+		return sqlc.Instance{}, ErrChallengeTypeNotSpawnable
+	}
+
 	ttlSeconds := int(challenge.TtlSeconds)
 	if ttlSeconds <= 0 {
 		ttlSeconds = s.cfg.DefaultTTLSeconds
@@ -116,8 +125,6 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 	if err != nil {
 		return sqlc.Instance{}, fmt.Errorf("create instance record: %w", err)
 	}
-
-	challengeType := runtime.ChallengeType(challenge.Type)
 
 	var nodePort int
 	var portAllocated bool
