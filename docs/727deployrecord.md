@@ -43,3 +43,81 @@ Destroy/Status/Restart	pwn専用の分岐条件のままだとssh/boot2rootのpe
 ドキュメント整合性	k8s/templates/per-user-ssh.yamlが旧ConfigMap設計のまま	環境変数方式に合わせて全面更新。docs/challenge-author-guide.mdに「SSH/Boot2Rootはssh-base準拠でsshdを内蔵する必要がある」「ContainerSSH等のゲートウェイ方式は非対応」「固定クレデンシャル方式も可」を追記
 
 検証: `go build ./...` / `go vet ./...` / `go test ./...`はパス。`sqlc generate`を実際に実行し差分はUpsertSSHCredentials関連のみと確認。k3d実クラスタでpwnのSpawnInstance疎通は確認済み(conn_type=tcp, conn_host=sunak.net, conn_port=30000)。ssh側は実機検証中にChallengeイメージ側の問題(ContainerSSH前提)が見つかり、イメージ差し替え待ち。GetInstance初回パスワード返却・Destroy時のNamespace/ポート解放・boot2rootの基本フローは未検証、イメージ差し替え後に確認予定。
+
+## cleanup worker の実装（フェーズ4）
+
+TTL(`expires_at`)を過ぎたインスタンスを自動でDestroyする定期実行ワーカーを追加。
+
+段階	問題	解決策
+未実装	ListExpiredInstancesがどこからも呼ばれておらず、TTL切れインスタンスがNamespace/ポート割当ごと残り続ける	internal/workerパッケージを新設。CleanupIntervalSeconds(env: CLEANUP_INTERVAL_SECONDS, default 60)間隔でDestroyExpiredInstancesを実行
+重複ロジック	DestroyInstance(所有者チェックあり)と同じ破棄処理(terminating化→driver.Destroy→ReleasePort→terminated化)をworker用に再実装すると二重管理になる	destroyInstance(ctx, instance)を共通ヘルパーとして切り出し、DestroyInstance(所有者チェック後に呼ぶ)とDestroyExpiredInstances(所有者チェックなしで全件に対して呼ぶ)の両方から利用
+DI経路	main.goがcleanup workerにInstanceServiceを渡したいが、router.New内部でdriver/serviceが構築されており外から見えない	router.Newの戻り値を(*echo.Echo, *service.InstanceService)に変更し、main.goが同じInstanceServiceインスタンスをworkerにも渡せるように
+
+検証: `go build ./...` / `go vet ./...` / `go test ./...`はパス。k3d実クラスタでのTTL切れ→自動Destroy確認は未実施。
+
+---
+
+## API仕様と動作の現状まとめ（2026-07-27時点）
+
+エンドポイントが増えてきたため、現状の挙動を一次資料として整理する。実装の詳細は各ハンドラ（`api/internal/handler/`）・サービス（`api/internal/service/`）を正とし、本節はその要約。
+
+### 認証まわり
+
+- `Authorization: Bearer <access_token>` が `/api/*`（`/api/auth/*` を除く）で必須。JWTは HS256、`alg:none` は拒否。
+- access token: `user_id` + `role` を保持。有効期限は `JWT_EXPIRE_MINUTES`（default 1440分）。
+- refresh token: `role` を持たない固定7日。Refresh時にDBから最新roleを引き直して再発行（権限昇格不可）。
+- ログイン失敗はユーザー有無に関わらず一律 `401`（ユーザー列挙対策）。
+- `/internal/*` は JWT ではなく `X-Internal-Token`（`INTERNAL_API_TOKEN`）で保護。参加者トークンでは通らない。
+
+### エンドポイント一覧
+
+Method | Path | 認証 | 状態 | 備考
+---|---|---|---|---
+GET | `/health` | 不要 | ✅ |
+POST | `/api/auth/login` | 不要 | ✅ | `{username,password}` → `{access_token,refresh_token}`
+POST | `/api/auth/refresh` | 不要 | ✅ | `{refresh_token}` → 新ペア
+GET | `/api/challenges` | JWT | ✅ | 常に `published=true` のみ（adminでも未公開は見えない）
+POST | `/api/challenges` | JWT | ✅ | `{title,description,category,difficulty,type}`。type/difficultyの値域バリデーションなし（DBのCHECK制約違反で500になる）
+GET | `/api/challenges/:id` | JWT | ✅ | 未公開はrole=admin以外に404
+PATCH | `/api/challenges/:id` | JWT | ✅ | `{title,resource_cpu,resource_memory,ttl_seconds}` 部分更新。所有者チェックの実装は要確認
+DELETE | `/api/challenges/:id` | JWT | ⚠️ | 稼働中instanceが1つでもあると `ON DELETE RESTRICT` でDBエラー→500（先行削除ロジック未実装）
+POST | `/api/challenges/:id/publish` | JWT | ✅ | web_sharedのみ即座にdriver.Spawn実行（`ctf-shared`に共有Deployment作成、固定URL払い出し）。それ以外のtypeは`published=true`にするだけ
+POST | `/api/challenges/:id/artifact` | JWT | ✅ | multipart `{file, internal_port}`。docker load→tag→push、`compose_hash`はSHA256
+POST | `/api/challenges/:id/instances` | JWT | ✅ | = SpawnInstance。下記「Instance生成」参照
+GET | `/api/instances/:id` | JWT | ✅ | 所有者のみ。ssh/boot2rootは初回のみ`ssh_username`/`ssh_password`を含む
+POST | `/api/instances/:id/restart` | JWT | ✅ | 所有者のみ。ポート再割当はしない
+DELETE | `/api/instances/:id` | JWT | ✅ | 所有者のみ。Namespace削除＋ポート解放
+GET | `/api/admin/instances` | JWT | ⬜ | `501 Not Implemented`。**role=adminチェックがルーティング・ハンドラどちらにも無い**（実装時に追加必須）
+GET | `/api/admin/users` | JWT | ⬜ | 同上
+POST | `/api/admin/cleanup` | JWT | ⬜ | 同上（TTL自動削除自体はcleanup workerが別途常時実行中）
+GET | `/api/admin/stats` | JWT | ⬜ | 同上
+POST | `/internal/instances/:id/credentials` | X-Internal-Token | ✅ | `{username,password}`。bcryptハッシュ化してUPSERT（冪等）
+
+### Challenge type別のインスタンス化の挙動差分
+
+Type | Publish時の動作 | SpawnInstance時の動作 | 接続情報
+---|---|---|---
+`web_shared` | `ctf-shared` namespaceに共有Deployment/Service/IngressRoute作成、即座に固定URL払い出し | 型チェックが無いため実は呼べてしまう（後述の注意点参照） | `conn_type=url`, `https://web-<challengeID>.<BASE_DOMAIN>`
+`pwn` | 何もしない（published=trueのみ） | `inst-<instanceID>` namespace + NodePort Service作成。`TCP_PORT_RANGE`(30000-31000)から割当 | `conn_type=tcp`, `conn_host=<BASE_DOMAIN>`, `conn_port=<NodePort>`
+`ssh` / `boot2root` | 何もしない | pwnと同じNamespace方式。`SSH_PORT_RANGE`(32000-32767)から割当。イメージがsshd内蔵必須（ContainerSSH等のゲートウェイ方式は非対応） | `conn_type=ssh`（boot2rootも同じ値、DBのCHECK制約に`boot2root`という値は存在しない）
+`web_private` | 何もしない | `driver.Spawn`が`ErrNotImplemented`を返し500 | 未実装
+
+### Instance の状態遷移（`instances.phase`）
+
+```
+creating → running   (driver.Spawn成功、UpdateInstanceConnection)
+creating → terminated (driver.Spawn失敗、割当済みポートはReleasePortで解放)
+running  → terminating → terminated  (DestroyInstance / cleanup worker)
+running  → running   (RestartInstance、phase維持、ポート再割当なし)
+```
+
+- `SpawnInstance`は`GetActiveInstanceByUserAndChallenge`で冪等性チェックが先頭にあり、既にアクティブなインスタンスがあればそれをそのまま返す（新規作成しない）。
+- `DestroyInstance`（手動）と`DestroyExpiredInstances`（cleanup worker、`CLEANUP_INTERVAL_SECONDS`間隔）は内部で同じ`destroyInstance`ヘルパーを共有。TTL切れと手動破棄が競合しても、k8s側のDestroy・DBのReleasePort・UpdateInstancePhaseは全て冪等なので二重実行しても壊れない。
+
+### 既知の癖・注意点
+
+1. **レスポンスJSONに`database/sql`の内部表現が漏れる**: `sqlc.Instance`/`sqlc.Challenge`をハンドラがそのまま`c.JSON()`しているため、nullableカラム（`conn_type`,`conn_url`,`conn_host`,`conn_port`等）が`"conn_type":{"String":"tcp","Valid":true}`のような形で返る。値自体は正しいが素の値ではない。DTO変換層は未整備（`sqlc.yml`の`emit_pointers_for_null_types: true`も実際には反映されていない）。
+2. **`web_shared`もSpawnInstance経由で叩けてしまう**: `SpawnInstance`はchallenge typeでの分岐が無く、`driver.Spawn`が対応していれば何でも通す。web_sharedに対して`POST /challenges/:id/instances`を呼ぶと、`instances`テーブルに新しい行ができ、`chall-<新しいinstanceID>`という別のDeploymentが`ctf-shared`に増える（本来のPublish時に作られる共有インスタンスとは別物）。フロント/CTFd側はweb_sharedに対してこのエンドポイントを叩かない運用で回避する必要がある。
+3. **管理API(`/api/admin/*`)はrole=adminを強制していない**: 現状は`501`を返すだけなので実害はないが、実装時はハンドラまたはミドルウェアでrole検証を追加しないと一般playerが叩けてしまう。
+4. **`DeleteChallenge`は稼働中instanceがあると失敗する**: `ON DELETE RESTRICT`によりDBエラー、ハンドラは汎用的に`500`を返す（`400`等の分かりやすいエラーにはなっていない）。
+5. **Challenge操作系に所有者チェックが無い（確認済み・要修正）**: `UpdateChallenge`/`DeleteChallenge`/`UploadArtifact`/`PublishChallenge`はいずれも`userID`引数を受け取るが本文で一切使用していない（`UploadArtifact`と`PublishChallenge`は明示的に`_ = userID`で破棄）。つまり認証さえ通れば**他人が作成したchallengeでも更新・削除・アーティファクト差し替え・公開が可能**（`author_id`との一致チェックが無い）。`InstanceService`側（`getOwnedInstance`）は所有者チェックを行っているのと対照的。フェーズ4以降で優先的に直すべき認可バグ。
