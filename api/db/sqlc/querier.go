@@ -6,6 +6,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/google/uuid"
 )
@@ -29,6 +30,7 @@ type Querier interface {
 	GetChallenge(ctx context.Context, id uuid.UUID) (Challenge, error)
 	GetInstance(ctx context.Context, id uuid.UUID) (Instance, error)
 	GetSSHCredentials(ctx context.Context, instanceID uuid.UUID) (SshCredential, error)
+	GetUserByCTFdID(ctx context.Context, ctfdUserID sql.NullInt64) (User, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByUsername(ctx context.Context, username string) (User, error)
 	ListActiveInstances(ctx context.Context) ([]Instance, error)

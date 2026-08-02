@@ -67,6 +67,8 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	authGroup := api.Group("/auth")
 	authGroup.POST("/login", h.Login)
 	authGroup.POST("/refresh", h.Refresh)
+	authGroup.POST("/register", h.Register)
+	authGroup.POST("/sso/ctfd", h.SSOCTFd)
 
 	// JWT 保護エンドポイント
 	protected := api.Group("", appmiddleware.JWT(cfg.JWTSecret, cfg.JWTAlgorithm))
@@ -79,6 +81,7 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	challenges.PATCH("/:id", h.UpdateChallenge)
 	challenges.DELETE("/:id", h.DeleteChallenge)
 	challenges.POST("/:id/publish", h.PublishChallenge)
+	challenges.POST("/:id/unpublish", h.UnpublishChallenge)
 	challenges.POST("/:id/artifact", h.UploadChallengeArtifact)
 	challenges.POST("/:id/instances", h.SpawnInstance) // TODO: SpawnInstance を実装する
 
@@ -96,6 +99,7 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	admin.GET("/users", h.ListAdminUsers)
 	admin.POST("/cleanup", h.CleanupAdminInstances)
 	admin.GET("/stats", h.AdminStats)
+	admin.PATCH("/users/:id/role", h.UpdateUserRoleAdmin)
 
 	// 内部API（InternalToken で保護）
 	internal := e.Group("/internal", appmiddleware.InternalToken(cfg.InternalAPIToken))

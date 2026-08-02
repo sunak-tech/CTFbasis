@@ -1,6 +1,7 @@
 "use client";
 
 import { use, useEffect, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { apiFetch, ApiError } from "@/lib/api-client";
 import { toChallenge, type ApiChallenge, type Challenge, type UpdateChallengeRequest } from "@/lib/types";
 
@@ -10,6 +11,7 @@ export default function EditChallengePage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  const router = useRouter();
 
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -25,6 +27,9 @@ export default function EditChallengePage({
 
   const [publishError, setPublishError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
+
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   async function load() {
     try {
@@ -106,6 +111,36 @@ export default function EditChallengePage({
     }
   }
 
+  async function handleUnpublish() {
+    setPublishError(null);
+    setPublishing(true);
+    try {
+      const raw = await apiFetch<ApiChallenge>(`/api/challenges/${id}/unpublish`, {
+        method: "POST",
+      });
+      setChallenge(toChallenge(raw));
+    } catch (err) {
+      setPublishError(err instanceof ApiError ? err.message : "非公開化に失敗しました");
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!window.confirm("本当にこのchallengeを削除しますか？関連するinstanceも全て破棄されます。")) {
+      return;
+    }
+    setDeleteError(null);
+    setDeleting(true);
+    try {
+      await apiFetch(`/api/challenges/${id}`, { method: "DELETE" });
+      router.push("/author/challenges");
+    } catch (err) {
+      setDeleteError(err instanceof ApiError ? err.message : "削除に失敗しました");
+      setDeleting(false);
+    }
+  }
+
   if (!challenge && !loadError) return <p>読み込み中...</p>;
   if (loadError && !challenge) {
     return <p className="text-sm text-red-600 dark:text-red-400">{loadError}</p>;
@@ -181,7 +216,7 @@ export default function EditChallengePage({
               type="file"
               accept=".tar"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="w-full text-sm"
+              className="block w-full text-sm text-black/80 file:mr-4 file:rounded file:border-0 file:bg-foreground file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-background hover:file:opacity-90 dark:text-white/80"
             />
           </div>
           <div className="space-y-1">
@@ -213,7 +248,16 @@ export default function EditChallengePage({
       <section className="space-y-3 rounded-lg border border-black/10 p-4 dark:border-white/15">
         <h2 className="font-medium">公開</h2>
         {challenge.published ? (
-          <p className="text-sm text-green-700 dark:text-green-400">このchallengeは公開済みです。</p>
+          <div className="space-y-2">
+            <p className="text-sm text-green-700 dark:text-green-400">このchallengeは公開済みです。</p>
+            <button
+              onClick={handleUnpublish}
+              disabled={publishing}
+              className="rounded border border-black/15 px-4 py-2 text-sm disabled:opacity-50 dark:border-white/20"
+            >
+              {publishing ? "処理中..." : "非公開に戻す"}
+            </button>
+          </div>
         ) : (
           <button
             onClick={handlePublish}
@@ -224,6 +268,21 @@ export default function EditChallengePage({
           </button>
         )}
         {publishError && <p className="text-sm text-red-600 dark:text-red-400">{publishError}</p>}
+      </section>
+
+      <section className="space-y-3 rounded-lg border border-red-300 p-4 dark:border-red-800">
+        <h2 className="font-medium text-red-700 dark:text-red-400">削除</h2>
+        <p className="text-sm text-black/60 dark:text-white/60">
+          このchallengeを削除します。関連するinstanceも全て破棄されます。この操作は取り消せません。
+        </p>
+        <button
+          onClick={handleDelete}
+          disabled={deleting}
+          className="rounded border border-red-400 px-4 py-2 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-700 dark:text-red-400 dark:hover:bg-red-950/40"
+        >
+          {deleting ? "削除中..." : "このchallengeを削除する"}
+        </button>
+        {deleteError && <p className="text-sm text-red-600 dark:text-red-400">{deleteError}</p>}
       </section>
     </div>
   );

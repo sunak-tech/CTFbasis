@@ -38,6 +38,9 @@ export function ConnectionInfo({ instance }: { instance: Instance }) {
         <code className="block rounded bg-black/5 px-2 py-1 text-sm dark:bg-white/10">
           nc {instance.connHost} {instance.connPort}
         </code>
+        <p className="text-xs text-black/50 dark:text-white/50">
+          詳しくはCTFdの問題文を確認してください。
+        </p>
       </div>
     );
   }
@@ -49,6 +52,9 @@ export function ConnectionInfo({ instance }: { instance: Instance }) {
       <code className="block rounded bg-black/5 px-2 py-1 text-sm dark:bg-white/10">
         ssh {instance.sshUsername ?? "<username>"}@{instance.connHost} -p {instance.connPort}
       </code>
+      <p className="text-xs text-black/50 dark:text-white/50">
+        詳しくはCTFdの問題文を確認してください。
+      </p>
       {instance.sshUsername && instance.sshPassword ? (
         <div className="rounded border border-amber-300 bg-amber-50 p-2 text-sm dark:border-amber-700 dark:bg-amber-950/40">
           <p>

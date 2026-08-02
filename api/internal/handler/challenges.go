@@ -167,3 +167,20 @@ func (h *Handler) PublishChallenge(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, challenge)
 }
+
+func (h *Handler) UnpublishChallenge(c echo.Context) error {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
+	role, _ := c.Get(middleware.CtxRole).(string)
+
+	challengeID := c.Param("id")
+
+	challenge, err := h.ChallengeService.UnpublishChallenge(c.Request().Context(), challengeID, userID, role)
+	if err != nil {
+		return respondServiceError("UnpublishChallenge", err)
+	}
+
+	return c.JSON(http.StatusOK, challenge)
+}

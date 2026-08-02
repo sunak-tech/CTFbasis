@@ -306,6 +306,36 @@ func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID str
 	return challenge, nil
 }
 
+// UnpublishChallenge は PublishChallenge の逆操作。published を false に戻し、
+// web_shared の場合は Publish 時に起動した共有デプロイを片付ける
+// (instances テーブルに行を持たない共有デプロイのため destroyInstance ではなく
+// driver.Destroy を直接呼ぶ。既に存在しない場合もベストエフォートで無視する)。
+func (s *ChallengeService) UnpublishChallenge(ctx context.Context, challengeID string, userID string, role string) (sqlc.Challenge, error) {
+	challengeUUID, err := uuid.Parse(challengeID)
+	if err != nil {
+		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
+	}
+	current, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role)
+	if err != nil {
+		return sqlc.Challenge{}, err
+	}
+
+	challenge, err := s.db.Queries.UnpublishChallenge(ctx, challengeUUID)
+	if err != nil {
+		return sqlc.Challenge{}, err
+	}
+
+	if current.Type == string(runtime.TypeWebShared) && s.driver != nil {
+		_ = s.driver.Destroy(ctx, runtime.InstanceRef{
+			InstanceID:    challenge.ID.String(),
+			ChallengeID:   challenge.ID.String(),
+			ChallengeType: runtime.TypeWebShared,
+		})
+	}
+
+	return challenge, nil
+}
+
 type dockerManifestEntry struct {
 	Config   string   `json:"Config"`
 	RepoTags []string `json:"RepoTags"`

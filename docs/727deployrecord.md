@@ -121,3 +121,21 @@ running  → running   (RestartInstance、phase維持、ポート再割当なし
 3. **管理API(`/api/admin/*`)はrole=adminを強制していない**: 現状は`501`を返すだけなので実害はないが、実装時はハンドラまたはミドルウェアでrole検証を追加しないと一般playerが叩けてしまう。
 4. **`DeleteChallenge`は稼働中instanceがあると失敗する**: `ON DELETE RESTRICT`によりDBエラー、ハンドラは汎用的に`500`を返す（`400`等の分かりやすいエラーにはなっていない）。
 5. **Challenge操作系に所有者チェックが無い（確認済み・要修正）**: `UpdateChallenge`/`DeleteChallenge`/`UploadArtifact`/`PublishChallenge`はいずれも`userID`引数を受け取るが本文で一切使用していない（`UploadArtifact`と`PublishChallenge`は明示的に`_ = userID`で破棄）。つまり認証さえ通れば**他人が作成したchallengeでも更新・削除・アーティファクト差し替え・公開が可能**（`author_id`との一致チェックが無い）。`InstanceService`側（`getOwnedInstance`）は所有者チェックを行っているのと対照的。フェーズ4以降で優先的に直すべき認可バグ。
+
+## 接続先ホスト分離 / CTFd SSO受け口 / author運用整備（2026-07-30）
+
+フロントエンド初期実装後、実際にブラウザ操作したユーザーから報告された3件の問題を修正。
+
+段階	問題	解決策
+接続先ホスト表示	ssh/pwnの接続コマンドが`BASE_DOMAIN`（web_sharedのサブドメインルーティング用ドメイン）をそのまま出しており、運用者が意図した「サーバーの実IP」ではなかった	`CONNECT_HOST`環境変数を新設。pwn/sshのみ`d.connectHost`を使うよう`k8s/driver.go`のspawnPwn/spawnSSHを変更、未設定時は`BASE_DOMAIN`にフォールバック。web_sharedのドメイン組み立ては無変更
+プレイヤーアカウント	自己登録すら存在せず、CTFd連携も未設計だった	`POST /api/auth/register`（role=player固定）と`POST /api/auth/sso/ctfd`（CTFd側プラグインが発行する署名付きリクエストを検証しユーザー自動作成）を追加。署名はHMAC-SHA256、シークレットは`CTFD_SSO_SECRET`。CTFd側プラグイン本体は別リポジトリ想定で今回は未実装、契約は`docs/ctfd-sso-contract.md`に記載
+authorアカウント作成方法	自己登録もrole変更APIも存在せず、authorになる手段が無かった	`PATCH /api/admin/users/:id/role`（admin専用、既存の`UpdateUserRole`死コードを配線）を追加。運用は「自己登録→adminがAPI経由でauthorに昇格」。管理画面は今回も対象外（API直叩き運用）
+ファイル選択ボタンが見えない	artifactアップロードの`<input type="file">`がダークモードで背景と同化していた	`web/src/app/(protected)/author/challenges/[id]/page.tsx`にTailwindの`file:`系クラスを追加し、テーマに関わらず視認できるボタンに
+公開したchallengeを非公開に戻せない	`PublishChallenge`が一方向で、対応する`UnpublishChallenge`のGoハンドラ/ルートが無かった（SQLクエリ自体は既存・未使用）	`ChallengeService.UnpublishChallenge`と`POST /api/challenges/:id/unpublish`を追加。web_sharedの場合はPublish時に起動した共有デプロイを`driver.Destroy`でベストエフォート削除
+誤って作ったchallengeをGUIから削除できない	`DELETE /api/challenges/:id`はバックエンド側は完備していたがフロントに削除ボタンが無かった	author編集ページに確認ダイアログ付きの削除ボタンを追加するだけ（バックエンド変更なし）
+
+DBマイグレーション: `00002_add_ctfd_user_id.sql`で`users.ctfd_user_id`（nullable, unique）を追加。`CreateUser`クエリの引数を4つに変更したため`sqlc generate`を再実行（差分は`api/db/sqlc/`のみ、手編集なし）。
+
+既知の制約: CTFd SSOのリプレイ対策はタイムスタンプ許容窓（デフォルト120秒）のみで、nonce管理は未実装（`docs/ctfd-sso-contract.md`に明記）。CTFd側プラグイン本体は別セッション/別リポジトリでの実装が必要。
+
+検証: `go build ./...` / `go vet ./...` / `go test ./...`、`sqlc generate`（差分確認済み）、`pnpm lint` / `pnpm build`。k3d実クラスタでのCTFd SSO疎通・CONNECT_HOSTの実機確認は次回デプロイ時に実施予定。

@@ -1,11 +1,14 @@
 package handler
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
 )
 
 // ListAdminInstances は全ユーザー分の instances を無条件・無フィルタで返す
@@ -44,6 +47,49 @@ func (h *Handler) ListAdminUsers(c echo.Context) error {
 		})
 	}
 	return c.JSON(http.StatusOK, views)
+}
+
+type updateUserRoleRequest struct {
+	Role string `json:"role" validate:"required"`
+}
+
+// UpdateUserRoleAdmin godoc
+// PATCH /api/admin/users/:id/role (admin ロールのみ)
+// player/author/admin 以外の role は 400。author アカウントは自己登録できない
+// ため、このAPIでの昇格が唯一の作成経路になる。
+func (h *Handler) UpdateUserRoleAdmin(c echo.Context) error {
+	id, err := parseUUID(c.Param("id"))
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid user id")
+	}
+
+	var req updateUserRoleRequest
+	if err := c.Bind(&req); err != nil {
+		return echo.ErrBadRequest
+	}
+	switch req.Role {
+	case "player", "author", "admin":
+	default:
+		return echo.NewHTTPError(http.StatusBadRequest, "role must be one of player, author, admin")
+	}
+
+	user, err := h.DB.Queries.UpdateUserRole(c.Request().Context(), sqlc.UpdateUserRoleParams{
+		ID:   id,
+		Role: req.Role,
+	})
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return echo.NewHTTPError(http.StatusNotFound, "user not found")
+		}
+		return respondServiceError("UpdateUserRoleAdmin", err)
+	}
+
+	return c.JSON(http.StatusOK, adminUserView{
+		ID:        user.ID,
+		Username:  user.Username,
+		Role:      user.Role,
+		CreatedAt: user.CreatedAt,
+	})
 }
 
 type cleanupResponse struct {

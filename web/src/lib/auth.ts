@@ -81,6 +81,43 @@ export async function login(username: string, password: string): Promise<void> {
   saveTokens(pair);
 }
 
+export async function register(username: string, password: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.message ?? "登録に失敗しました");
+  }
+  const pair = (await res.json()) as TokenPair;
+  saveTokens(pair);
+}
+
+export interface CTFdSSOParams {
+  ctfd_user_id: number;
+  username: string;
+  timestamp: number;
+  signature: string;
+}
+
+// CTFd側プラグイン(別実装、docs/ctfd-sso-contract.md参照)が発行した署名付き
+// パラメータを検証してもらい、成功すればトークンペアを保存する。
+export async function loginWithCTFdSSO(params: CTFdSSOParams): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/sso/ctfd`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.message ?? "CTFd連携でのログインに失敗しました");
+  }
+  const pair = (await res.json()) as TokenPair;
+  saveTokens(pair);
+}
+
 export function logout(): void {
   clearTokens();
   window.location.href = "/login";

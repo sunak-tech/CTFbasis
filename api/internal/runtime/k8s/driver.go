@@ -41,9 +41,10 @@ var ingressRouteGVR = schema.GroupVersionResource{
 }
 
 type Driver struct {
-	client     kubernetes.Interface
-	dynamic    dynamic.Interface
-	baseDomain string
+	client      kubernetes.Interface
+	dynamic     dynamic.Interface
+	baseDomain  string
+	connectHost string
 }
 
 func New(cfg *config.Config) (*Driver, error) {
@@ -72,9 +73,10 @@ func New(cfg *config.Config) (*Driver, error) {
 	}
 
 	return &Driver{
-		client:     clientset,
-		dynamic:    dynamicClient,
-		baseDomain: cfg.BaseDomain,
+		client:      clientset,
+		dynamic:     dynamicClient,
+		baseDomain:  cfg.BaseDomain,
+		connectHost: cfg.ConnectHost,
 	}, nil
 }
 
@@ -179,9 +181,9 @@ func (d *Driver) spawnPwn(ctx context.Context, req runtime.SpawnRequest) (conn *
 
 	return &runtime.ConnectionInfo{
 		Type:    runtime.ConnectionTypeTCP,
-		Host:    d.baseDomain,
+		Host:    d.connectHost,
 		Port:    req.NodePort,
-		Command: fmt.Sprintf("nc %s %d", d.baseDomain, req.NodePort),
+		Command: fmt.Sprintf("nc %s %d", d.connectHost, req.NodePort),
 	}, nil
 }
 
@@ -232,10 +234,10 @@ func (d *Driver) spawnSSH(ctx context.Context, req runtime.SpawnRequest) (conn *
 
 	return &runtime.ConnectionInfo{
 		Type:     runtime.ConnectionTypeSSH,
-		Host:     d.baseDomain,
+		Host:     d.connectHost,
 		Port:     req.NodePort,
 		Username: "ctf",
-		Command:  fmt.Sprintf("ssh ctf@%s -p %d", d.baseDomain, req.NodePort),
+		Command:  fmt.Sprintf("ssh ctf@%s -p %d", d.connectHost, req.NodePort),
 	}, nil
 }
 

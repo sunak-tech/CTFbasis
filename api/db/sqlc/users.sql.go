@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/google/uuid"
 )
@@ -23,19 +24,25 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (username, hashed_password, role)
-VALUES ($1, $2, $3)
-RETURNING id, username, hashed_password, role, created_at
+INSERT INTO users (username, hashed_password, role, ctfd_user_id)
+VALUES ($1, $2, $3, $4)
+RETURNING id, username, hashed_password, role, created_at, ctfd_user_id
 `
 
 type CreateUserParams struct {
-	Username       string `json:"username"`
-	HashedPassword string `json:"hashed_password"`
-	Role           string `json:"role"`
+	Username       string        `json:"username"`
+	HashedPassword string        `json:"hashed_password"`
+	Role           string        `json:"role"`
+	CtfdUserID     sql.NullInt64 `json:"ctfd_user_id"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
-	row := q.db.QueryRowContext(ctx, createUser, arg.Username, arg.HashedPassword, arg.Role)
+	row := q.db.QueryRowContext(ctx, createUser,
+		arg.Username,
+		arg.HashedPassword,
+		arg.Role,
+		arg.CtfdUserID,
+	)
 	var i User
 	err := row.Scan(
 		&i.ID,
@@ -43,12 +50,31 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.HashedPassword,
 		&i.Role,
 		&i.CreatedAt,
+		&i.CtfdUserID,
+	)
+	return i, err
+}
+
+const getUserByCTFdID = `-- name: GetUserByCTFdID :one
+SELECT id, username, hashed_password, role, created_at, ctfd_user_id FROM users WHERE ctfd_user_id = $1
+`
+
+func (q *Queries) GetUserByCTFdID(ctx context.Context, ctfdUserID sql.NullInt64) (User, error) {
+	row := q.db.QueryRowContext(ctx, getUserByCTFdID, ctfdUserID)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.HashedPassword,
+		&i.Role,
+		&i.CreatedAt,
+		&i.CtfdUserID,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, hashed_password, role, created_at FROM users WHERE id = $1
+SELECT id, username, hashed_password, role, created_at, ctfd_user_id FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
@@ -60,12 +86,13 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.HashedPassword,
 		&i.Role,
 		&i.CreatedAt,
+		&i.CtfdUserID,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, hashed_password, role, created_at FROM users WHERE username = $1
+SELECT id, username, hashed_password, role, created_at, ctfd_user_id FROM users WHERE username = $1
 `
 
 func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User, error) {
@@ -77,12 +104,13 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.HashedPassword,
 		&i.Role,
 		&i.CreatedAt,
+		&i.CtfdUserID,
 	)
 	return i, err
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, username, hashed_password, role, created_at FROM users ORDER BY created_at DESC
+SELECT id, username, hashed_password, role, created_at, ctfd_user_id FROM users ORDER BY created_at DESC
 `
 
 func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
@@ -100,6 +128,7 @@ func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
 			&i.HashedPassword,
 			&i.Role,
 			&i.CreatedAt,
+			&i.CtfdUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -116,7 +145,7 @@ func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
 
 const updateUserRole = `-- name: UpdateUserRole :one
 UPDATE users SET role = $2 WHERE id = $1
-RETURNING id, username, hashed_password, role, created_at
+RETURNING id, username, hashed_password, role, created_at, ctfd_user_id
 `
 
 type UpdateUserRoleParams struct {
@@ -133,6 +162,7 @@ func (q *Queries) UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) 
 		&i.HashedPassword,
 		&i.Role,
 		&i.CreatedAt,
+		&i.CtfdUserID,
 	)
 	return i, err
 }
