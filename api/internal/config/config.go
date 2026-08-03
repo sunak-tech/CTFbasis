@@ -12,7 +12,8 @@ import (
 type Config struct {
 	Debug bool
 
-	BaseDomain string
+	BaseDomain  string
+	ConnectHost string
 
 	PostgresHost     string
 	PostgresPort     int
@@ -43,6 +44,9 @@ type Config struct {
 	InternalAPIBaseURL string
 	AllowedOrigins     []string
 
+	CTFdSSOSecret         string
+	CTFdSSOMaxSkewSeconds int
+
 	Port string
 }
 
@@ -52,7 +56,8 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		Debug: getEnvBool("DEBUG", false),
 
-		BaseDomain: getEnv("BASE_DOMAIN", "challs.example.com"),
+		BaseDomain:  getEnv("BASE_DOMAIN", "challs.example.com"),
+		ConnectHost: getEnv("CONNECT_HOST", ""),
 
 		PostgresHost:     getEnv("POSTGRES_HOST", "localhost"),
 		PostgresPort:     getEnvInt("POSTGRES_PORT", 5432),
@@ -83,9 +88,18 @@ func Load() (*Config, error) {
 		InternalAPIBaseURL: getEnv("INTERNAL_API_BASE_URL", "http://challenge-api.ctf-system.svc.cluster.local:8080"),
 		AllowedOrigins:     getEnvSlice("ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
 
+		CTFdSSOSecret:         getEnv("CTFD_SSO_SECRET", ""),
+		CTFdSSOMaxSkewSeconds: getEnvInt("CTFD_SSO_MAX_SKEW_SECONDS", 120),
+
 		Port: getEnv("PORT", "8080"),
 	}
-	
+
+	// pwn/ssh の接続先ホストは未設定なら BASE_DOMAIN にフォールバックする
+	// (web_shared のサブドメインルーティングとは別役割のため CONNECT_HOST を分離した)
+	if cfg.ConnectHost == "" {
+		cfg.ConnectHost = cfg.BaseDomain
+	}
+
 	 if !cfg.Debug {
         if cfg.JWTSecret == "changeme" {
             return nil, fmt.Errorf("JWT_SECRET must be changed from default in production (set DEBUG=true to bypass)")

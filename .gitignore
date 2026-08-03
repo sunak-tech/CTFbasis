@@ -48,3 +48,23 @@ Thumbs.db
 # Logs
 *.log
 logs/
+# Node / pnpm
+.pnpm-store/
+pnpm-debug.log*
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Next.js
+next-env.d.ts
+*.tsbuildinfo
+
+# TypeScript
+tsconfig.tsbuildinfo
+
+# Vercel
+.vercel
+
+# Testing / coverage
+coverage/
+.nyc_output/

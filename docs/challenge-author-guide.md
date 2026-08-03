@@ -3,6 +3,22 @@
 > **注意**: このガイドは設計意図と将来の運用フローをまとめたものです。
 > チャレンジ登録 API・Web GUI はまだ実装途中です。現時点で「実装済み」と明記していない手順は動作しません。
 
+## authorアカウントの作成（実装済み）
+
+CTFbasisにはauthor専用の登録フローは無い。以下の手順でauthor権限を得る。
+
+1. `/register`（フロントエンド）または`POST /api/auth/register`で通常のplayerアカウントを作成する。
+2. 既存のadminアカウントが、以下のように`PATCH /api/admin/users/:id/role`を叩いてplayerをauthorに昇格させる（管理画面は無いためAPI直叩き）。
+
+```
+curl -X PATCH https://<api>/api/admin/users/<user-id>/role \
+  -H "Authorization: Bearer <adminのaccess_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"role": "author"}'
+```
+
+3. 昇格後、対象ユーザーは再ログイン（またはトークンrefresh）することで新しい`role`が反映される。
+
 ## チャレンジの登録手順（設計）
 
 1. 管理パネルにログインする

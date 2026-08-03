@@ -6,6 +6,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/google/uuid"
 )
@@ -13,23 +14,32 @@ import (
 type Querier interface {
 	AllocateTCPPort(ctx context.Context, arg AllocateTCPPortParams) (TcpPortAllocation, error)
 	ConsumeSSHPlainPassword(ctx context.Context, instanceID uuid.UUID) (SshCredential, error)
+	CountActiveInstancesByUser(ctx context.Context, userID uuid.UUID) (int64, error)
+	CountChallengesByPublished(ctx context.Context) ([]CountChallengesByPublishedRow, error)
+	CountInstancesByChallengeType(ctx context.Context) ([]CountInstancesByChallengeTypeRow, error)
+	CountRunningInstances(ctx context.Context) (int64, error)
+	CountUsers(ctx context.Context) (int64, error)
 	CreateChallenge(ctx context.Context, arg CreateChallengeParams) (Challenge, error)
 	CreateInstance(ctx context.Context, arg CreateInstanceParams) (Instance, error)
 	CreateSSHCredentials(ctx context.Context, arg CreateSSHCredentialsParams) (SshCredential, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	DeleteChallenge(ctx context.Context, id uuid.UUID) error
+	DeleteInstancesByChallenge(ctx context.Context, challengeID uuid.UUID) error
 	GetActiveInstanceByUserAndChallenge(ctx context.Context, arg GetActiveInstanceByUserAndChallengeParams) (Instance, error)
 	GetAllocatedPort(ctx context.Context, instanceID uuid.UUID) (int32, error)
 	GetChallenge(ctx context.Context, id uuid.UUID) (Challenge, error)
 	GetInstance(ctx context.Context, id uuid.UUID) (Instance, error)
 	GetSSHCredentials(ctx context.Context, instanceID uuid.UUID) (SshCredential, error)
+	GetUserByCTFdID(ctx context.Context, ctfdUserID sql.NullInt64) (User, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByUsername(ctx context.Context, username string) (User, error)
 	ListActiveInstances(ctx context.Context) ([]Instance, error)
 	ListAllChallenges(ctx context.Context) ([]Challenge, error)
+	ListAllInstances(ctx context.Context) ([]Instance, error)
 	ListAllocatedPorts(ctx context.Context) ([]int32, error)
 	ListChallengesByAuthor(ctx context.Context, authorID uuid.UUID) ([]Challenge, error)
 	ListExpiredInstances(ctx context.Context) ([]Instance, error)
+	ListInstancesByChallenge(ctx context.Context, challengeID uuid.UUID) ([]Instance, error)
 	ListInstancesByUser(ctx context.Context, userID uuid.UUID) ([]Instance, error)
 	ListPublishedChallenges(ctx context.Context) ([]Challenge, error)
 	ListUsers(ctx context.Context) ([]User, error)

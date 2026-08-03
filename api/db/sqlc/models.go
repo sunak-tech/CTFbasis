@@ -59,9 +59,10 @@ type TcpPortAllocation struct {
 }
 
 type User struct {
-	ID             uuid.UUID `json:"id"`
-	Username       string    `json:"username"`
-	HashedPassword string    `json:"hashed_password"`
-	Role           string    `json:"role"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID             uuid.UUID     `json:"id"`
+	Username       string        `json:"username"`
+	HashedPassword string        `json:"hashed_password"`
+	Role           string        `json:"role"`
+	CreatedAt      time.Time     `json:"created_at"`
+	CtfdUserID     sql.NullInt64 `json:"ctfd_user_id"`
 }

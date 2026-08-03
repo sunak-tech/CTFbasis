@@ -33,6 +33,10 @@ func respondServiceError(op string, err error) error {
 		errors.Is(err, service.ErrChallengeImageNotConfigured),
 		errors.Is(err, service.ErrChallengeTypeNotSpawnable):
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	case errors.Is(err, service.ErrChallengeCleanupFailed):
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
+	case errors.Is(err, service.ErrMaxInstancesExceeded):
+		return echo.NewHTTPError(http.StatusTooManyRequests, err.Error())
 	default:
 		slog.Error(op+": service error", "err", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "internal error")

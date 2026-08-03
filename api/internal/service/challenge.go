@@ -41,18 +41,23 @@ type UpdateChallengeRequest struct {
 }
 
 type ChallengeService struct {
-	db     *db.DB
-	driver runtime.RuntimeDriver
-	cfg    *config.Config
+	db              *db.DB
+	driver          runtime.RuntimeDriver
+	cfg             *config.Config
+	instanceService *InstanceService
 }
 
 var (
 	ErrChallengeForbidden          = errors.New("challenge belongs to another author")
 	ErrChallengeImageNotConfigured = errors.New("challenge image is not configured")
+	ErrChallengeCleanupFailed      = errors.New("failed to clean up challenge instances before deletion")
 )
 
-func NewChallengeService(database *db.DB, driver runtime.RuntimeDriver, cfg *config.Config) *ChallengeService {
-	return &ChallengeService{db: database, driver: driver, cfg: cfg}
+// NewChallengeService は is（InstanceService）を受け取り、DeleteChallenge が
+// 稼働中インスタンスの破棄に既存の instanceService.destroyInstance を再利用
+// できるようにする（同じ package service 内なので非公開メソッドを直接呼べる）。
+func NewChallengeService(database *db.DB, driver runtime.RuntimeDriver, cfg *config.Config, is *InstanceService) *ChallengeService {
+	return &ChallengeService{db: database, driver: driver, cfg: cfg, instanceService: is}
 }
 
 // authorizeChallengeOwner は challenge を取得し、作者本人または admin ロール
@@ -123,6 +128,13 @@ func (s *ChallengeService) UpdateChallenge(ctx context.Context, challengeID stri
 	})
 }
 
+// DeleteChallenge は所有者チェック後、紐づく instances を先に破棄・削除して
+// から challenge 本体を削除する。instances.challenge_id は ON DELETE
+// RESTRICT なので、行が1つでも残っていると DELETE は拒否される。
+// destroyInstance は phase を更新するだけで行自体は消さないため、
+// k8s/ポートの後始末が終わった後で明示的に instances 行を DELETE する
+// （ssh_credentials/tcp_port_allocations は instance_id に ON DELETE
+// CASCADE があるため、instances 行を消せば芋づる式に片付く）。
 func (s *ChallengeService) DeleteChallenge(ctx context.Context, challengeID string, userID string, role string) error {
 	challengeUUID, err := uuid.Parse(challengeID)
 	if err != nil {
@@ -131,9 +143,27 @@ func (s *ChallengeService) DeleteChallenge(ctx context.Context, challengeID stri
 	if _, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role); err != nil {
 		return err
 	}
-	// NOTE: instances テーブルが ON DELETE RESTRICT のため、
-	// 稼働中インスタンスが残っている場合は DB 側でエラーになる。
-	// フェーズ2でインスタンス削除処理を実装したら、ここで先に全インスタンスを削除する。
+
+	instances, err := s.db.Queries.ListInstancesByChallenge(ctx, challengeUUID)
+	if err != nil {
+		return fmt.Errorf("list challenge instances: %w", err)
+	}
+
+	for _, instance := range instances {
+		if instance.Phase == "terminated" {
+			continue // 既に片付き済み。行の削除だけ後段でまとめて行う。
+		}
+		if err := s.instanceService.destroyInstance(ctx, instance); err != nil {
+			return fmt.Errorf("%w: instance %s: %v", ErrChallengeCleanupFailed, instance.ID, err)
+		}
+	}
+
+	if len(instances) > 0 {
+		if err := s.db.Queries.DeleteInstancesByChallenge(ctx, challengeUUID); err != nil {
+			return fmt.Errorf("%w: delete instance rows: %v", ErrChallengeCleanupFailed, err)
+		}
+	}
+
 	return s.db.Queries.DeleteChallenge(ctx, challengeUUID)
 }
 
@@ -271,6 +301,36 @@ func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID str
 		if err != nil {
 			return sqlc.Challenge{}, err
 		}
+	}
+
+	return challenge, nil
+}
+
+// UnpublishChallenge は PublishChallenge の逆操作。published を false に戻し、
+// web_shared の場合は Publish 時に起動した共有デプロイを片付ける
+// (instances テーブルに行を持たない共有デプロイのため destroyInstance ではなく
+// driver.Destroy を直接呼ぶ。既に存在しない場合もベストエフォートで無視する)。
+func (s *ChallengeService) UnpublishChallenge(ctx context.Context, challengeID string, userID string, role string) (sqlc.Challenge, error) {
+	challengeUUID, err := uuid.Parse(challengeID)
+	if err != nil {
+		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
+	}
+	current, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role)
+	if err != nil {
+		return sqlc.Challenge{}, err
+	}
+
+	challenge, err := s.db.Queries.UnpublishChallenge(ctx, challengeUUID)
+	if err != nil {
+		return sqlc.Challenge{}, err
+	}
+
+	if current.Type == string(runtime.TypeWebShared) && s.driver != nil {
+		_ = s.driver.Destroy(ctx, runtime.InstanceRef{
+			InstanceID:    challenge.ID.String(),
+			ChallengeID:   challenge.ID.String(),
+			ChallengeType: runtime.TypeWebShared,
+		})
 	}
 
 	return challenge, nil
