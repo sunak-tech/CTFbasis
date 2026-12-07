@@ -68,3 +68,6 @@ tsconfig.tsbuildinfo
 # Testing / coverage
 coverage/
 .nyc_output/
+
+#docs
+/docs

@@ -1,3 +1,6 @@
+# ⚠️ [2026-11-15 注記] このテンプレートは初期設計時点の参考ファイルであり、現在の Go コード
+# (api/internal/runtime/k8s/driver.go) からは参照されていません。また web_private タイプ自体が
+# 現在未実装です（実装時は Namespace 名も inst-{{ INSTANCE_ID }} 形式になります）。
 # 専用Webインスタンス テンプレート
 # Backend API が Jinja2 等でレンダリングして apply する
 # 変数: INSTANCE_ID, USER_ID, CHALL_ID, IMAGE, INTERNAL_PORT, BASE_DOMAIN, EXPIRES_AT

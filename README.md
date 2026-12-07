@@ -103,6 +103,8 @@ bash scripts/setup-k3s.sh
 
 ## ドキュメント
 
+- [現状調査レポート & セキュア k8s 構成に向けた課題・方針 (2026-11-15)](docs/status-and-security-audit.md)
+- [アーキテクチャ & セキュリティ監査ダッシュボード (HTML版)](docs/architecture-overview.html)
 - [システム概要](docs/overview.md)
 - [アーキテクチャ](docs/architecture.md)
 - [問題作成者ガイド](docs/challenge-author-guide.md)
