@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -58,8 +59,7 @@ func (h *Handler) CreateChallenge(c echo.Context) error {
 
 	challenge, err := h.ChallengeService.CreateChallenge(c.Request().Context(), userID, req)
 	if err != nil {
-		slog.Error("CreateChallenge: service error", "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create challenge")
+		return respondServiceError("CreateChallenge", err)
 	}
 
 	return c.JSON(http.StatusCreated, challenge)
@@ -111,17 +111,24 @@ func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 
 	challengeID := c.Param("id")
 
+	maxMB := 512
+	if h.Cfg != nil && h.Cfg.MaxArtifactMB > 0 {
+		maxMB = h.Cfg.MaxArtifactMB
+	}
+	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, int64(maxMB)<<20)
+
 	if err := c.Request().ParseMultipartForm(32 << 20); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "artifact exceeds maximum allowed size")
+		}
 		slog.Error("UploadChallengeArtifact: parse multipart form failed", "err", err)
 		return echo.NewHTTPError(http.StatusBadRequest, "failed to parse multipart form")
 	}
-	slog.Info("multipart debug",
-		"internal_port", c.FormValue("internal_port"),
-		"multipart_form_nil", c.Request().MultipartForm == nil,
-	)
 	if c.Request().MultipartForm != nil {
-		slog.Info("multipart values", "values", c.Request().MultipartForm.Value)
-		slog.Info("multipart files", "files", c.Request().MultipartForm.File)
+		defer func() {
+			_ = c.Request().MultipartForm.RemoveAll()
+		}()
 	}
 
 	portStr := c.FormValue("internal_port")
@@ -129,7 +136,7 @@ func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "internal_port is required")
 	}
 	internalPort, err := strconv.Atoi(portStr)
-	if err != nil || internalPort <= 0 {
+	if err != nil || internalPort < 1 || internalPort > 65535 {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid internal_port")
 	}
 

@@ -158,7 +158,7 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 		envVars = map[string]string{
 			"INSTANCE_ID":        instance.ID.String(),
 			"INTERNAL_API_URL":   s.cfg.InternalAPIBaseURL,
-			"INTERNAL_API_TOKEN": s.cfg.InternalAPIToken,
+			"INTERNAL_API_TOKEN": auth.DeriveInstanceToken(s.cfg.InternalAPIToken, instance.ID.String()),
 		}
 	}
 
@@ -173,6 +173,7 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 		EnvVars:        envVars,
 		ResourceCPU:    challenge.ResourceCpu,
 		ResourceMemory: challenge.ResourceMemory,
+		RuntimeClass:   challenge.RuntimeClass,
 		NodePort:       nodePort,
 	})
 	if err != nil {

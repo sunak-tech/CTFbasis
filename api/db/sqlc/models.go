@@ -28,19 +28,21 @@ type Challenge struct {
 	Published      bool           `json:"published"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
+	RuntimeClass   string         `json:"runtime_class"`
 }
 
 type Instance struct {
-	ID          uuid.UUID      `json:"id"`
-	ChallengeID uuid.UUID      `json:"challenge_id"`
-	UserID      uuid.UUID      `json:"user_id"`
-	Phase       string         `json:"phase"`
-	ConnType    sql.NullString `json:"conn_type"`
-	ConnUrl     sql.NullString `json:"conn_url"`
-	ConnHost    sql.NullString `json:"conn_host"`
-	ConnPort    sql.NullInt32  `json:"conn_port"`
-	ExpiresAt   time.Time      `json:"expires_at"`
-	CreatedAt   time.Time      `json:"created_at"`
+	ID            uuid.UUID      `json:"id"`
+	ChallengeID   uuid.UUID      `json:"challenge_id"`
+	UserID        uuid.UUID      `json:"user_id"`
+	Phase         string         `json:"phase"`
+	ConnType      sql.NullString `json:"conn_type"`
+	ConnUrl       sql.NullString `json:"conn_url"`
+	ConnHost      sql.NullString `json:"conn_host"`
+	ConnPort      sql.NullInt32  `json:"conn_port"`
+	ExpiresAt     time.Time      `json:"expires_at"`
+	CreatedAt     time.Time      `json:"created_at"`
+	TerminatingAt sql.NullTime   `json:"terminating_at"`
 }
 
 type SshCredential struct {

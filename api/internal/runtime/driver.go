@@ -6,7 +6,7 @@ type ChallengeType string
 
 const (
 	TypeWebShared  ChallengeType = "web_shared"
-	TypeWebPerUser ChallengeType = "web_per_user"
+	TypeWebPrivate ChallengeType = "web_private"
 	TypePwn        ChallengeType = "pwn"
 	TypeSSH        ChallengeType = "ssh"
 	TypeBoot2Root  ChallengeType = "boot2root"
@@ -23,6 +23,9 @@ type SpawnRequest struct {
 	EnvVars        map[string]string
 	ResourceCPU    string
 	ResourceMemory string
+	// RuntimeClass は Pod に適用する Kubernetes RuntimeClass 名（例: "gvisor", "runc", "kata"）。
+	// 空文字の場合は k8s Driver 側の DefaultRuntimeClass を使用し、"none" なら未指定とする。
+	RuntimeClass string
 	// NodePort は pwn/ssh/boot2root 等、per-user NodePort で TCP を直接公開する
 	// チャレンジタイプ向けに service 層で事前に割り当てたポート番号。
 	// web_shared など未使用のタイプでは 0 のまま無視される。

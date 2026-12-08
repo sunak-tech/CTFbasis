@@ -1,23 +1,17 @@
 package service
 
 import (
-	"archive/tar"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 
-	"database/sql"
-
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
 	"github.com/google/uuid"
 	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
 	"github.com/sunak-tech/CTFbasis/api/internal/config"
@@ -26,18 +20,20 @@ import (
 )
 
 type CreateChallengeRequest struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Category    string `json:"category"`
-	Difficulty  string `json:"difficulty"`
-	Type        string `json:"type"`
+	Title        string `json:"title"`
+	Description  string `json:"description"`
+	Category     string `json:"category"`
+	Difficulty   string `json:"difficulty"`
+	Type         string `json:"type"`
+	RuntimeClass string `json:"runtime_class"`
 }
 
 type UpdateChallengeRequest struct {
-	Title          string `json:"title"`
-	ResourceCPU    string `json:"resource_cpu"`
-	ResourceMemory string `json:"resource_memory"`
-	TTLSeconds     int32  `json:"ttl_seconds"`
+	Title          string  `json:"title"`
+	ResourceCPU    string  `json:"resource_cpu"`
+	ResourceMemory string  `json:"resource_memory"`
+	TTLSeconds     int32   `json:"ttl_seconds"`
+	RuntimeClass   *string `json:"runtime_class"`
 }
 
 type ChallengeService struct {
@@ -45,19 +41,81 @@ type ChallengeService struct {
 	driver          runtime.RuntimeDriver
 	cfg             *config.Config
 	instanceService *InstanceService
+	imagePusher     ImagePusher
+	imagePusherErr  error
 }
 
 var (
 	ErrChallengeForbidden          = errors.New("challenge belongs to another author")
 	ErrChallengeImageNotConfigured = errors.New("challenge image is not configured")
 	ErrChallengeCleanupFailed      = errors.New("failed to clean up challenge instances before deletion")
+	ErrInvalidChallengeInput       = errors.New("invalid challenge input")
 )
 
 // NewChallengeService は is（InstanceService）を受け取り、DeleteChallenge が
 // 稼働中インスタンスの破棄に既存の instanceService.destroyInstance を再利用
 // できるようにする（同じ package service 内なので非公開メソッドを直接呼べる）。
 func NewChallengeService(database *db.DB, driver runtime.RuntimeDriver, cfg *config.Config, is *InstanceService) *ChallengeService {
-	return &ChallengeService{db: database, driver: driver, cfg: cfg, instanceService: is}
+	var pusher ImagePusher
+	var pusherErr error
+	if cfg != nil && strings.TrimSpace(cfg.RegistryURL) != "" {
+		pusher, pusherErr = NewOCIRegistryPusher(RegistryPusherConfig{
+			RegistryURL: cfg.RegistryURL,
+			CACertFile:  cfg.RegistryCACertFile,
+			Username:    cfg.RegistryPushUsername,
+			Password:    cfg.RegistryPushPassword,
+			Insecure:    cfg.RegistryInsecure,
+		})
+		if pusherErr != nil {
+			slog.Warn("failed to initialize OCI registry pusher", "err", pusherErr)
+		}
+	}
+
+	return &ChallengeService{
+		db:              database,
+		driver:          driver,
+		cfg:             cfg,
+		instanceService: is,
+		imagePusher:     pusher,
+		imagePusherErr:  pusherErr,
+	}
+}
+
+// SetImagePusher はテスト等で ImagePusher 実装を差し替えるために使う。
+func (s *ChallengeService) SetImagePusher(p ImagePusher) {
+	s.imagePusher = p
+	s.imagePusherErr = nil
+}
+
+func isValidChallengeType(t string) bool {
+	switch runtime.ChallengeType(t) {
+	case runtime.TypeWebShared,
+		runtime.TypeWebPrivate,
+		runtime.TypePwn,
+		runtime.TypeSSH,
+		runtime.TypeBoot2Root:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidDifficulty(d string) bool {
+	switch d {
+	case "easy", "medium", "hard", "insane":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidRuntimeClass(rc string) bool {
+	switch rc {
+	case "", "gvisor", "runc", "kata":
+		return true
+	default:
+		return false
+	}
 }
 
 // authorizeChallengeOwner は challenge を取得し、作者本人または admin ロール
@@ -80,17 +138,40 @@ func (s *ChallengeService) CreateChallenge(ctx context.Context, userID string, r
 		return sqlc.Challenge{}, fmt.Errorf("parse user id: %w", err)
 	}
 
+	if strings.TrimSpace(req.Title) == "" {
+		return sqlc.Challenge{}, fmt.Errorf("%w: title is required", ErrInvalidChallengeInput)
+	}
+	if !isValidChallengeType(req.Type) {
+		return sqlc.Challenge{}, fmt.Errorf("%w: invalid type %q", ErrInvalidChallengeInput, req.Type)
+	}
+
+	difficulty := req.Difficulty
+	if difficulty == "" {
+		difficulty = "medium"
+	}
+	if !isValidDifficulty(difficulty) {
+		return sqlc.Challenge{}, fmt.Errorf("%w: invalid difficulty %q", ErrInvalidChallengeInput, difficulty)
+	}
+	if !isValidRuntimeClass(req.RuntimeClass) {
+		return sqlc.Challenge{}, fmt.Errorf("%w: invalid runtime_class %q", ErrInvalidChallengeInput, req.RuntimeClass)
+	}
+
 	return s.db.Queries.CreateChallenge(ctx, sqlc.CreateChallengeParams{
-		Title:       req.Title,
-		Description: req.Description,
-		Category:    req.Category,
-		Difficulty:  req.Difficulty,
-		AuthorID:    authorID,
-		Type:        req.Type,
+		Title:        req.Title,
+		Description:  req.Description,
+		Category:     req.Category,
+		Difficulty:   difficulty,
+		AuthorID:     authorID,
+		Type:         req.Type,
+		RuntimeClass: req.RuntimeClass,
 	})
 }
 
 func (s *ChallengeService) UpdateChallenge(ctx context.Context, challengeID string, userID string, role string, req UpdateChallengeRequest) (sqlc.Challenge, error) {
+	if req.RuntimeClass != nil && !isValidRuntimeClass(*req.RuntimeClass) {
+		return sqlc.Challenge{}, fmt.Errorf("%w: invalid runtime_class %q", ErrInvalidChallengeInput, *req.RuntimeClass)
+	}
+
 	challengeUUID, err := uuid.Parse(challengeID)
 	if err != nil {
 		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
@@ -118,6 +199,10 @@ func (s *ChallengeService) UpdateChallenge(ctx context.Context, challengeID stri
 	if req.TTLSeconds > 0 {
 		ttl = req.TTLSeconds
 	}
+	runtimeClass := current.RuntimeClass
+	if req.RuntimeClass != nil {
+		runtimeClass = *req.RuntimeClass
+	}
 
 	return s.db.Queries.UpdateChallengeMetadata(ctx, sqlc.UpdateChallengeMetadataParams{
 		ID:             challengeUUID,
@@ -125,6 +210,7 @@ func (s *ChallengeService) UpdateChallenge(ctx context.Context, challengeID stri
 		ResourceCpu:    cpu,
 		ResourceMemory: memory,
 		TtlSeconds:     ttl,
+		RuntimeClass:   runtimeClass,
 	})
 }
 
@@ -167,13 +253,24 @@ func (s *ChallengeService) DeleteChallenge(ctx context.Context, challengeID stri
 	return s.db.Queries.DeleteChallenge(ctx, challengeUUID)
 }
 
-func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID string, userID string, role string, tarball io.Reader, internalPort int) (sqlc.Challenge, error) {
+func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID string, userID string, role string, tarballReader io.Reader, internalPort int) (sqlc.Challenge, error) {
+	if internalPort < 1 || internalPort > 65535 {
+		return sqlc.Challenge{}, fmt.Errorf("%w: internal_port must be between 1 and 65535", ErrInvalidChallengeInput)
+	}
+
 	challengeUUID, err := uuid.Parse(challengeID)
 	if err != nil {
 		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
 	}
 	if _, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role); err != nil {
 		return sqlc.Challenge{}, err
+	}
+
+	if s.imagePusher == nil {
+		if s.imagePusherErr != nil {
+			return sqlc.Challenge{}, fmt.Errorf("registry pusher unavailable: %w", s.imagePusherErr)
+		}
+		return sqlc.Challenge{}, errors.New("registry pusher unavailable")
 	}
 
 	// tempディレクトリを明示指定(環境変数依存を避ける)
@@ -192,68 +289,19 @@ func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID strin
 	}()
 
 	hash := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tempFile, hash), tarball); err != nil {
-		tempFile.Close()
+	if _, err := io.Copy(io.MultiWriter(tempFile, hash), tarballReader); err != nil {
+		_ = tempFile.Close()
 		return sqlc.Challenge{}, fmt.Errorf("store artifact: %w", err)
-	}
-
-	// Close前にstatで存在と書き込み完了を確認（切り分け用ログ）
-	if fi, statErr := tempFile.Stat(); statErr == nil {
-		slog.Info("artifact temp file written", "path", tempPath, "size", fi.Size())
 	}
 
 	if err := tempFile.Close(); err != nil {
 		return sqlc.Challenge{}, fmt.Errorf("close temp file: %w", err)
 	}
 
-	// Close直後に存在確認（ここで消えていればtmpクリーンアップ/別Podが確定原因）
-	if _, statErr := os.Stat(tempPath); statErr != nil {
-		return sqlc.Challenge{}, fmt.Errorf("temp file missing right after close: %w", statErr)
-	}
-
 	composeHash := hex.EncodeToString(hash.Sum(nil))
-	sourceRef, err := readSourceReferenceFromDockerSave(tempPath)
+	targetRef, err := s.imagePusher.PushTarball(ctx, tempPath, challengeUUID.String(), composeHash[:12])
 	if err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("read source ref: %w", err)
-	}
-
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
-	if err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("docker client: %w", err)
-	}
-
-	loadFile, err := os.Open(tempPath)
-	if err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("reopen temp file for load: %w", err)
-	}
-	loadResp, err := cli.ImageLoad(ctx, loadFile, true)
-	loadFile.Close()
-	if err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("image load: %w", err)
-	}
-	if _, err := io.Copy(io.Discard, loadResp.Body); err != nil {
-		_ = loadResp.Body.Close()
-		return sqlc.Challenge{}, fmt.Errorf("drain image load response: %w", err)
-	}
-	if err := loadResp.Body.Close(); err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("close image load response: %w", err)
-	}
-
-	targetRef := challengeImageReference(s.cfg.RegistryURL, challengeUUID.String())
-	if err := cli.ImageTag(ctx, sourceRef, targetRef); err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("image tag: %w", err)
-	}
-
-	pushBody, err := cli.ImagePush(ctx, targetRef, image.PushOptions{})
-	if err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("image push: %w", err)
-	}
-	if _, err := io.Copy(io.Discard, pushBody); err != nil {
-		_ = pushBody.Close()
-		return sqlc.Challenge{}, fmt.Errorf("drain image push response: %w", err)
-	}
-	if err := pushBody.Close(); err != nil {
-		return sqlc.Challenge{}, fmt.Errorf("close image push response: %w", err)
+		return sqlc.Challenge{}, fmt.Errorf("push artifact image: %w", err)
 	}
 
 	return s.db.Queries.UpdateChallengeArtifact(ctx, sqlc.UpdateChallengeArtifactParams{
@@ -282,6 +330,9 @@ func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID str
 		if !challenge.Image.Valid || !challenge.InternalPort.Valid {
 			return sqlc.Challenge{}, ErrChallengeImageNotConfigured
 		}
+		if s.driver == nil {
+			return sqlc.Challenge{}, ErrRuntimeUnavailable
+		}
 
 		ttlSeconds := int(challenge.TtlSeconds)
 		if ttlSeconds <= 0 {
@@ -297,6 +348,7 @@ func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID str
 			TTLSeconds:     ttlSeconds,
 			ResourceCPU:    challenge.ResourceCpu,
 			ResourceMemory: challenge.ResourceMemory,
+			RuntimeClass:   challenge.RuntimeClass,
 		})
 		if err != nil {
 			return sqlc.Challenge{}, err
@@ -334,47 +386,4 @@ func (s *ChallengeService) UnpublishChallenge(ctx context.Context, challengeID s
 	}
 
 	return challenge, nil
-}
-
-type dockerManifestEntry struct {
-	Config   string   `json:"Config"`
-	RepoTags []string `json:"RepoTags"`
-	Layers   []string `json:"Layers"`
-}
-
-func readSourceReferenceFromDockerSave(path string) (string, error) {
-	file, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-
-	reader := tar.NewReader(file)
-	for {
-		hdr, err := reader.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return "", err
-		}
-		if hdr.Name != "manifest.json" {
-			continue
-		}
-
-		var manifest []dockerManifestEntry
-		if err := json.NewDecoder(reader).Decode(&manifest); err != nil {
-			return "", err
-		}
-		if len(manifest) == 0 || len(manifest[0].RepoTags) == 0 || manifest[0].RepoTags[0] == "" {
-			return "", errors.New("docker save archive does not contain a repository tag")
-		}
-		return manifest[0].RepoTags[0], nil
-	}
-
-	return "", errors.New("manifest.json not found in docker save archive")
-}
-
-func challengeImageReference(registryURL, challengeID string) string {
-	return fmt.Sprintf("%s/%s:latest", strings.TrimSuffix(registryURL, "/"), challengeID)
 }

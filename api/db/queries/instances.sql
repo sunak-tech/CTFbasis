@@ -45,7 +45,10 @@ WHERE i.phase NOT IN ('terminating', 'terminated')
 GROUP BY c.type;
 
 -- name: UpdateInstancePhase :one
-UPDATE instances SET phase = $2 WHERE id = $1
+UPDATE instances
+SET phase = $2,
+    terminating_at = CASE WHEN $2::text = 'terminating' THEN NOW() ELSE terminating_at END
+WHERE id = $1
 RETURNING *;
 
 -- name: UpdateInstanceConnection :one
@@ -56,5 +59,5 @@ RETURNING *;
 
 -- name: ListExpiredInstances :many
 SELECT * FROM instances
-WHERE expires_at < NOW()
-  AND phase NOT IN ('terminating', 'terminated');
+WHERE (expires_at < NOW() AND phase NOT IN ('terminating', 'terminated'))
+   OR (phase = 'terminating' AND terminating_at < NOW() - INTERVAL '2 minutes');

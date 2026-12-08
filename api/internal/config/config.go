@@ -27,10 +27,19 @@ type Config struct {
 	JWTAlgorithm     string
 	JWTExpireMinutes int
 
-	RegistryURL string
+	RegistryURL          string
+	RegistryCACertFile   string
+	RegistryPushUsername string
+	RegistryPushPassword string
+	RegistryInsecure     bool
 
-	Kubeconfig string
-	InCluster  bool
+	Kubeconfig          string
+	InCluster           bool
+	DefaultRuntimeClass string
+	ChallengeNodePool   string
+
+	AllowSelfRegister bool
+	MaxArtifactMB     int
 
 	DefaultTTLSeconds      int
 	MaxInstancesPerUser    int
@@ -71,10 +80,19 @@ func Load() (*Config, error) {
 		JWTAlgorithm:     getEnv("JWT_ALGORITHM", "HS256"),
 		JWTExpireMinutes: getEnvInt("JWT_EXPIRE_MINUTES", 1440),
 
-		RegistryURL: getEnv("REGISTRY_URL", "registry.ctf-system.svc.cluster.local:5000"),
+		RegistryURL:          getEnv("REGISTRY_URL", "registry.ctf-system.svc.cluster.local:5000"),
+		RegistryCACertFile:   getEnv("REGISTRY_CA_CERT_FILE", ""),
+		RegistryPushUsername: getEnv("REGISTRY_PUSH_USERNAME", ""),
+		RegistryPushPassword: getEnv("REGISTRY_PUSH_PASSWORD", ""),
+		RegistryInsecure:     getEnvBool("REGISTRY_INSECURE", false),
 
-		Kubeconfig: getEnv("KUBECONFIG", "/etc/rancher/k3s/k3s.yaml"),
-		InCluster:  getEnvBool("IN_CLUSTER", false),
+		Kubeconfig:          getEnv("KUBECONFIG", "/etc/rancher/k3s/k3s.yaml"),
+		InCluster:           getEnvBool("IN_CLUSTER", false),
+		DefaultRuntimeClass: getEnv("DEFAULT_RUNTIME_CLASS", "gvisor"),
+		ChallengeNodePool:   getEnv("CHALLENGE_NODE_POOL", ""),
+
+		AllowSelfRegister: getEnvBool("ALLOW_SELF_REGISTER", true),
+		MaxArtifactMB:     getEnvInt("MAX_ARTIFACT_MB", 512),
 
 		DefaultTTLSeconds:      getEnvInt("DEFAULT_TTL_SECONDS", 1800),
 		MaxInstancesPerUser:    getEnvInt("MAX_INSTANCES_PER_USER", 3),

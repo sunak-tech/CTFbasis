@@ -22,6 +22,11 @@ func requireUserID(c echo.Context) (string, error) {
 
 // respondServiceError は service 層のエラーを適切な HTTP エラーに変換する。
 func respondServiceError(op string, err error) error {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "artifact exceeds maximum allowed size")
+	}
+
 	switch {
 	case errors.Is(err, service.ErrInstanceForbidden), errors.Is(err, service.ErrChallengeForbidden):
 		return echo.NewHTTPError(http.StatusForbidden, "forbidden")
@@ -31,7 +36,8 @@ func respondServiceError(op string, err error) error {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "runtime driver unavailable")
 	case errors.Is(err, service.ErrChallengeNotReady),
 		errors.Is(err, service.ErrChallengeImageNotConfigured),
-		errors.Is(err, service.ErrChallengeTypeNotSpawnable):
+		errors.Is(err, service.ErrChallengeTypeNotSpawnable),
+		errors.Is(err, service.ErrInvalidChallengeInput):
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, service.ErrChallengeCleanupFailed):
 		return echo.NewHTTPError(http.StatusConflict, err.Error())

@@ -1,0 +1,696 @@
+package k8s
+
+import (
+	"context"
+	"reflect"
+	"sort"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/sunak-tech/CTFbasis/api/internal/config"
+	"github.com/sunak-tech/CTFbasis/api/internal/runtime"
+)
+
+func newTestDriver(cfg *config.Config) (*Driver, *k8sfake.Clientset, *dynamicfake.FakeDynamicClient) {
+	if cfg == nil {
+		cfg = &config.Config{
+			BaseDomain:          "challs.example.com",
+			ConnectHost:         "play.example.com",
+			DefaultRuntimeClass: "gvisor",
+			ChallengeNodePool:   "challenge",
+		}
+	}
+	client := k8sfake.NewSimpleClientset()
+	scheme := k8sruntime.NewScheme()
+	dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		scheme,
+		map[schema.GroupVersionResource]string{
+			ingressRouteGVR: "IngressRouteList",
+		},
+	)
+	return NewWithClients(client, dynClient, cfg), client, dynClient
+}
+
+func assertCommonPodHardening(t *testing.T, podSpec corev1.PodSpec, wantRuntimeClass *string, wantNodePool string) {
+	t.Helper()
+
+	if podSpec.AutomountServiceAccountToken == nil || *podSpec.AutomountServiceAccountToken {
+		t.Fatalf("expected AutomountServiceAccountToken=false, got %v", podSpec.AutomountServiceAccountToken)
+	}
+	if podSpec.EnableServiceLinks == nil || *podSpec.EnableServiceLinks {
+		t.Fatalf("expected EnableServiceLinks=false, got %v", podSpec.EnableServiceLinks)
+	}
+	if podSpec.SecurityContext == nil || podSpec.SecurityContext.SeccompProfile == nil {
+		t.Fatal("expected Pod SecurityContext.SeccompProfile to be set")
+	}
+	if podSpec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Fatalf("expected SeccompProfile RuntimeDefault, got %q", podSpec.SecurityContext.SeccompProfile.Type)
+	}
+
+	if wantRuntimeClass == nil {
+		if podSpec.RuntimeClassName != nil {
+			t.Fatalf("expected RuntimeClassName nil, got %q", *podSpec.RuntimeClassName)
+		}
+	} else {
+		if podSpec.RuntimeClassName == nil || *podSpec.RuntimeClassName != *wantRuntimeClass {
+			got := "<nil>"
+			if podSpec.RuntimeClassName != nil {
+				got = *podSpec.RuntimeClassName
+			}
+			t.Fatalf("expected RuntimeClassName=%q, got %s", *wantRuntimeClass, got)
+		}
+	}
+
+	if wantNodePool != "" {
+		if got := podSpec.NodeSelector["ctf.io/pool"]; got != wantNodePool {
+			t.Fatalf("expected NodeSelector[ctf.io/pool]=%q, got %q", wantNodePool, got)
+		}
+		foundTol := false
+		for _, tol := range podSpec.Tolerations {
+			if tol.Key == "ctf.io/pool" &&
+				tol.Operator == corev1.TolerationOpEqual &&
+				tol.Value == wantNodePool &&
+				tol.Effect == corev1.TaintEffectNoSchedule {
+				foundTol = true
+				break
+			}
+		}
+		if !foundTol {
+			t.Fatalf("expected NoSchedule toleration for ctf.io/pool=%q, got %+v", wantNodePool, podSpec.Tolerations)
+		}
+	}
+
+	if len(podSpec.Containers) != 1 {
+		t.Fatalf("expected 1 container, got %d", len(podSpec.Containers))
+	}
+	ephemeralLimit, ok := podSpec.Containers[0].Resources.Limits[corev1.ResourceEphemeralStorage]
+	if !ok {
+		t.Fatal("expected ephemeral-storage resource limit to be set")
+	}
+	wantEphemeral := resource.MustParse("1Gi")
+	if ephemeralLimit.Cmp(wantEphemeral) != 0 {
+		t.Fatalf("expected ephemeral-storage limit 1Gi, got %s", ephemeralLimit.String())
+	}
+}
+
+func assertCapabilities(t *testing.T, caps *corev1.Capabilities, wantDrop, wantAdd []corev1.Capability) {
+	t.Helper()
+	if caps == nil {
+		t.Fatal("expected Container SecurityContext.Capabilities to be non-nil")
+	}
+
+	gotDrop := append([]corev1.Capability(nil), caps.Drop...)
+	sort.Slice(gotDrop, func(i, j int) bool { return gotDrop[i] < gotDrop[j] })
+	expDrop := append([]corev1.Capability(nil), wantDrop...)
+	sort.Slice(expDrop, func(i, j int) bool { return expDrop[i] < expDrop[j] })
+	if !reflect.DeepEqual(gotDrop, expDrop) {
+		t.Fatalf("capabilities.drop = %v, want %v", gotDrop, expDrop)
+	}
+
+	gotAdd := append([]corev1.Capability(nil), caps.Add...)
+	sort.Slice(gotAdd, func(i, j int) bool { return gotAdd[i] < gotAdd[j] })
+	expAdd := append([]corev1.Capability(nil), wantAdd...)
+	sort.Slice(expAdd, func(i, j int) bool { return expAdd[i] < expAdd[j] })
+	if len(gotAdd) == 0 && len(expAdd) == 0 {
+		return
+	}
+	if !reflect.DeepEqual(gotAdd, expAdd) {
+		t.Fatalf("capabilities.add = %v, want %v", gotAdd, expAdd)
+	}
+}
+
+func assertIngressRouteHost(t *testing.T, obj *unstructured.Unstructured, wantHost string) {
+	t.Helper()
+	routes, found, err := unstructured.NestedSlice(obj.Object, "spec", "routes")
+	if err != nil || !found || len(routes) == 0 {
+		t.Fatalf("expected spec.routes on IngressRoute, found=%v err=%v", found, err)
+	}
+	routeMap, ok := routes[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("unexpected route structure: %T", routes[0])
+	}
+	wantMatch := "Host(`" + wantHost + "`)"
+	if gotMatch, _ := routeMap["match"].(string); gotMatch != wantMatch {
+		t.Fatalf("IngressRoute match = %q, want %q", gotMatch, wantMatch)
+	}
+}
+
+func TestDriver_LifecycleAllTypes(t *testing.T) {
+	ctx := context.Background()
+	gvisor := "gvisor"
+
+	tests := []struct {
+		name              string
+		challengeType     runtime.ChallengeType
+		instanceID        string
+		challengeID       string
+		internalPort      int
+		nodePort          int
+		wantConnType      runtime.ConnectionType
+		wantURL           string
+		wantCmd           string
+		wantNamespace     string
+		wantDeployName    string
+		expectPerUserNS   bool
+		expectIngressHost string
+		expectNodePort    bool
+	}{
+		{
+			name:              "web_shared",
+			challengeType:     runtime.TypeWebShared,
+			instanceID:        "chall-web1",
+			challengeID:       "chall-web1",
+			internalPort:      8080,
+			wantConnType:      runtime.ConnectionTypeURL,
+			wantURL:           "https://web-chall-web1.challs.example.com",
+			wantNamespace:     sharedNamespace,
+			wantDeployName:    "chall-chall-web1",
+			expectPerUserNS:   false,
+			expectIngressHost: "web-chall-web1.challs.example.com",
+		},
+		{
+			name:              "web_private",
+			challengeType:     runtime.TypeWebPrivate,
+			instanceID:        "inst-webpriv-1",
+			challengeID:       "chall-web2",
+			internalPort:      8000,
+			wantConnType:      runtime.ConnectionTypeURL,
+			wantURL:           "https://inst-inst-webpriv-1.challs.example.com",
+			wantNamespace:     "inst-inst-webpriv-1",
+			wantDeployName:    perUserResourceName,
+			expectPerUserNS:   true,
+			expectIngressHost: "inst-inst-webpriv-1.challs.example.com",
+		},
+		{
+			name:            "pwn",
+			challengeType:   runtime.TypePwn,
+			instanceID:      "inst-pwn-1",
+			challengeID:     "chall-pwn1",
+			internalPort:    9999,
+			nodePort:        30100,
+			wantConnType:    runtime.ConnectionTypeTCP,
+			wantCmd:         "nc play.example.com 30100",
+			wantNamespace:   "inst-inst-pwn-1",
+			wantDeployName:  perUserResourceName,
+			expectPerUserNS: true,
+			expectNodePort:  true,
+		},
+		{
+			name:            "ssh",
+			challengeType:   runtime.TypeSSH,
+			instanceID:      "inst-ssh-1",
+			challengeID:     "chall-ssh1",
+			internalPort:    22,
+			nodePort:        32010,
+			wantConnType:    runtime.ConnectionTypeSSH,
+			wantCmd:         "ssh ctf@play.example.com -p 32010",
+			wantNamespace:   "inst-inst-ssh-1",
+			wantDeployName:  perUserResourceName,
+			expectPerUserNS: true,
+			expectNodePort:  true,
+		},
+		{
+			name:            "boot2root",
+			challengeType:   runtime.TypeBoot2Root,
+			instanceID:      "inst-b2r-1",
+			challengeID:     "chall-b2r1",
+			internalPort:    22,
+			nodePort:        32020,
+			wantConnType:    runtime.ConnectionTypeSSH,
+			wantCmd:         "ssh ctf@play.example.com -p 32020",
+			wantNamespace:   "inst-inst-b2r-1",
+			wantDeployName:  perUserResourceName,
+			expectPerUserNS: true,
+			expectNodePort:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, client, dynClient := newTestDriver(nil)
+
+			req := runtime.SpawnRequest{
+				InstanceID:     tc.instanceID,
+				UserID:         "user-1",
+				ChallengeID:    tc.challengeID,
+				ChallengeType:  tc.challengeType,
+				Image:          "zot.ctf-system.svc.cluster.local:5000/challenges/" + tc.challengeID + "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				InternalPort:   tc.internalPort,
+				NodePort:       tc.nodePort,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			}
+
+			conn, err := driver.Spawn(ctx, req)
+			if err != nil {
+				t.Fatalf("Spawn(%s) failed: %v", tc.name, err)
+			}
+			if conn.Type != tc.wantConnType {
+				t.Fatalf("conn.Type = %q, want %q", conn.Type, tc.wantConnType)
+			}
+			if tc.wantURL != "" && conn.URL != tc.wantURL {
+				t.Fatalf("conn.URL = %q, want %q", conn.URL, tc.wantURL)
+			}
+			if tc.wantCmd != "" && conn.Command != tc.wantCmd {
+				t.Fatalf("conn.Command = %q, want %q", conn.Command, tc.wantCmd)
+			}
+
+			// Verify Namespace exists.
+			if _, err := client.CoreV1().Namespaces().Get(ctx, tc.wantNamespace, metav1.GetOptions{}); err != nil {
+				t.Fatalf("expected namespace %q to exist: %v", tc.wantNamespace, err)
+			}
+
+			// Verify Deployment & common pod hardening.
+			deploy, err := client.AppsV1().Deployments(tc.wantNamespace).Get(ctx, tc.wantDeployName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("expected deployment %s/%s: %v", tc.wantNamespace, tc.wantDeployName, err)
+			}
+			assertCommonPodHardening(t, deploy.Spec.Template.Spec, &gvisor, "challenge")
+
+			// Verify Service (and ExternalTrafficPolicy=Local for NodePort).
+			svc, err := client.CoreV1().Services(tc.wantNamespace).Get(ctx, tc.wantDeployName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("expected service %s/%s: %v", tc.wantNamespace, tc.wantDeployName, err)
+			}
+			if tc.expectNodePort {
+				if svc.Spec.Type != corev1.ServiceTypeNodePort {
+					t.Fatalf("expected NodePort service, got %q", svc.Spec.Type)
+				}
+				if svc.Spec.ExternalTrafficPolicy != corev1.ServiceExternalTrafficPolicyLocal {
+					t.Fatalf("expected ExternalTrafficPolicy=Local, got %q", svc.Spec.ExternalTrafficPolicy)
+				}
+			} else if svc.Spec.Type != "" && svc.Spec.Type != corev1.ServiceTypeClusterIP {
+				t.Fatalf("expected ClusterIP service, got %q", svc.Spec.Type)
+			}
+
+			// Verify Traefik IngressRoute for web_shared and web_private.
+			if tc.expectIngressHost != "" {
+				ir, err := dynClient.Resource(ingressRouteGVR).Namespace(tc.wantNamespace).Get(ctx, tc.wantDeployName, metav1.GetOptions{})
+				if err != nil {
+					t.Fatalf("expected IngressRoute %s/%s: %v", tc.wantNamespace, tc.wantDeployName, err)
+				}
+				assertIngressRouteHost(t, ir, tc.expectIngressHost)
+			}
+
+			// Verify NetworkPolicy exists for every type.
+			if _, err := client.NetworkingV1().NetworkPolicies(tc.wantNamespace).Get(ctx, tc.wantDeployName, metav1.GetOptions{}); err != nil {
+				t.Fatalf("expected NetworkPolicy %s/%s: %v", tc.wantNamespace, tc.wantDeployName, err)
+			}
+
+			ref := runtime.InstanceRef{
+				InstanceID:    tc.instanceID,
+				ChallengeID:   tc.challengeID,
+				UserID:        "user-1",
+				ChallengeType: tc.challengeType,
+			}
+
+			// Status before AvailableReplicas > 0 => PhaseCreating.
+			st, err := driver.Status(ctx, ref)
+			if err != nil {
+				t.Fatalf("Status(creating) failed: %v", err)
+			}
+			if st.Phase != runtime.PhaseCreating || st.Ready {
+				t.Fatalf("expected PhaseCreating/Ready=false, got phase=%q ready=%v", st.Phase, st.Ready)
+			}
+			if tc.wantURL != "" {
+				if st.Connection == nil || st.Connection.URL != tc.wantURL {
+					t.Fatalf("expected Status Connection.URL=%q, got %+v", tc.wantURL, st.Connection)
+				}
+			}
+
+			// Simulate Deployment becoming ready => PhaseRunning.
+			deploy.Status.AvailableReplicas = 1
+			if _, err := client.AppsV1().Deployments(tc.wantNamespace).UpdateStatus(ctx, deploy, metav1.UpdateOptions{}); err != nil {
+				t.Fatalf("update deployment status: %v", err)
+			}
+			st, err = driver.Status(ctx, ref)
+			if err != nil {
+				t.Fatalf("Status(running) failed: %v", err)
+			}
+			if st.Phase != runtime.PhaseRunning || !st.Ready {
+				t.Fatalf("expected PhaseRunning/Ready=true, got phase=%q ready=%v", st.Phase, st.Ready)
+			}
+			if tc.wantURL != "" {
+				if st.Connection == nil || st.Connection.URL != tc.wantURL {
+					t.Fatalf("expected Status Connection.URL=%q when running, got %+v", tc.wantURL, st.Connection)
+				}
+			}
+
+			// Restart annotates pod template with kubectl.kubernetes.io/restartedAt.
+			if err := driver.Restart(ctx, ref); err != nil {
+				t.Fatalf("Restart failed: %v", err)
+			}
+			restarted, err := client.AppsV1().Deployments(tc.wantNamespace).Get(ctx, tc.wantDeployName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get deployment after restart: %v", err)
+			}
+			if restarted.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] == "" {
+				t.Fatal("expected kubectl.kubernetes.io/restartedAt annotation after Restart")
+			}
+
+			// Destroy cleans up resources / namespace.
+			if err := driver.Destroy(ctx, ref); err != nil {
+				t.Fatalf("Destroy failed: %v", err)
+			}
+			if tc.expectPerUserNS {
+				if _, err := client.CoreV1().Namespaces().Get(ctx, tc.wantNamespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+					t.Fatalf("expected per-user namespace %q to be deleted, err=%v", tc.wantNamespace, err)
+				}
+			} else {
+				if _, err := client.AppsV1().Deployments(tc.wantNamespace).Get(ctx, tc.wantDeployName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+					t.Fatalf("expected shared deployment %q to be deleted, err=%v", tc.wantDeployName, err)
+				}
+				if _, err := dynClient.Resource(ingressRouteGVR).Namespace(tc.wantNamespace).Get(ctx, tc.wantDeployName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+					t.Fatalf("expected shared IngressRoute %q to be deleted, err=%v", tc.wantDeployName, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDriver_RuntimeClassOverrides(t *testing.T) {
+	ctx := context.Background()
+	strPtr := func(s string) *string { return &s }
+
+	tests := []struct {
+		name         string
+		defaultClass string
+		reqClass     string
+		want         *string
+	}{
+		{
+			name:         "default gvisor",
+			defaultClass: "gvisor",
+			reqClass:     "",
+			want:         strPtr("gvisor"),
+		},
+		{
+			name:         "per-request override kata",
+			defaultClass: "gvisor",
+			reqClass:     "kata",
+			want:         strPtr("kata"),
+		},
+		{
+			name:         "per-request override runc",
+			defaultClass: "gvisor",
+			reqClass:     "runc",
+			want:         strPtr("runc"),
+		},
+		{
+			name:         "default none omits RuntimeClassName",
+			defaultClass: "none",
+			reqClass:     "",
+			want:         nil,
+		},
+		{
+			name:         "request none omits RuntimeClassName",
+			defaultClass: "gvisor",
+			reqClass:     "none",
+			want:         nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, client, _ := newTestDriver(&config.Config{
+				BaseDomain:          "challs.example.com",
+				ConnectHost:         "play.example.com",
+				DefaultRuntimeClass: tc.defaultClass,
+				ChallengeNodePool:   "challenge",
+			})
+
+			req := runtime.SpawnRequest{
+				InstanceID:     "inst-rc-1",
+				UserID:         "user-1",
+				ChallengeID:    "chall-rc",
+				ChallengeType:  runtime.TypePwn,
+				Image:          "registry.local/challenges/pwn@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				InternalPort:   9999,
+				NodePort:       30111,
+				ResourceCPU:    "250m",
+				ResourceMemory: "128Mi",
+				RuntimeClass:   tc.reqClass,
+			}
+
+			if _, err := driver.Spawn(ctx, req); err != nil {
+				t.Fatalf("Spawn failed: %v", err)
+			}
+
+			deploy, err := client.AppsV1().Deployments("inst-inst-rc-1").Get(ctx, perUserResourceName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get deployment: %v", err)
+			}
+			assertCommonPodHardening(t, deploy.Spec.Template.Spec, tc.want, "challenge")
+		})
+	}
+}
+
+func TestDriver_PwnSecurityContextAndTmpVolume(t *testing.T) {
+	ctx := context.Background()
+	driver, client, _ := newTestDriver(nil)
+
+	_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+		InstanceID:     "pwn-sec-1",
+		UserID:         "user-1",
+		ChallengeID:    "chall-pwn-sec",
+		ChallengeType:  runtime.TypePwn,
+		Image:          "registry.local/challenges/pwn@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		InternalPort:   9999,
+		NodePort:       30200,
+		ResourceCPU:    "500m",
+		ResourceMemory: "256Mi",
+	})
+	if err != nil {
+		t.Fatalf("Spawn pwn failed: %v", err)
+	}
+
+	deploy, err := client.AppsV1().Deployments("inst-pwn-sec-1").Get(ctx, perUserResourceName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get pwn deployment: %v", err)
+	}
+
+	podSpec := deploy.Spec.Template.Spec
+	container := podSpec.Containers[0]
+	sc := container.SecurityContext
+	if sc == nil {
+		t.Fatal("expected pwn container SecurityContext to be non-nil")
+	}
+
+	if sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot {
+		t.Fatalf("expected pwn RunAsNonRoot=true, got %v", sc.RunAsNonRoot)
+	}
+	if sc.RunAsUser == nil || *sc.RunAsUser != 1000 {
+		t.Fatalf("expected pwn RunAsUser=1000, got %v", sc.RunAsUser)
+	}
+	if sc.RunAsGroup == nil || *sc.RunAsGroup != 1000 {
+		t.Fatalf("expected pwn RunAsGroup=1000, got %v", sc.RunAsGroup)
+	}
+	if sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem {
+		t.Fatalf("expected pwn ReadOnlyRootFilesystem=true, got %v", sc.ReadOnlyRootFilesystem)
+	}
+	if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
+		t.Fatalf("expected pwn AllowPrivilegeEscalation=false, got %v", sc.AllowPrivilegeEscalation)
+	}
+	assertCapabilities(t, sc.Capabilities, []corev1.Capability{"ALL"}, nil)
+
+	// Verify /tmp emptyDir volume with 64Mi SizeLimit is mounted at /tmp.
+	var tmpVolName string
+	for _, vm := range container.VolumeMounts {
+		if vm.MountPath == "/tmp" {
+			tmpVolName = vm.Name
+			break
+		}
+	}
+	if tmpVolName == "" {
+		t.Fatalf("expected /tmp volumeMount on pwn container, got %+v", container.VolumeMounts)
+	}
+
+	var foundVol *corev1.Volume
+	for i := range podSpec.Volumes {
+		if podSpec.Volumes[i].Name == tmpVolName {
+			foundVol = &podSpec.Volumes[i]
+			break
+		}
+	}
+	if foundVol == nil || foundVol.EmptyDir == nil {
+		t.Fatalf("expected emptyDir volume %q for /tmp, got %+v", tmpVolName, podSpec.Volumes)
+	}
+	if foundVol.EmptyDir.SizeLimit == nil {
+		t.Fatal("expected /tmp emptyDir SizeLimit to be set")
+	}
+	wantTmpSize := resource.MustParse("64Mi")
+	if foundVol.EmptyDir.SizeLimit.Cmp(wantTmpSize) != 0 {
+		t.Fatalf("expected /tmp emptyDir SizeLimit=64Mi, got %s", foundVol.EmptyDir.SizeLimit.String())
+	}
+}
+
+func TestDriver_WebSecurityContext(t *testing.T) {
+	ctx := context.Background()
+
+	for _, chType := range []runtime.ChallengeType{runtime.TypeWebShared, runtime.TypeWebPrivate} {
+		t.Run(string(chType), func(t *testing.T) {
+			driver, client, _ := newTestDriver(nil)
+
+			req := runtime.SpawnRequest{
+				InstanceID:     "web-sec-1",
+				UserID:         "user-1",
+				ChallengeID:    "web-sec-1",
+				ChallengeType:  chType,
+				Image:          "registry.local/challenges/web@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+				InternalPort:   8080,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			}
+			if _, err := driver.Spawn(ctx, req); err != nil {
+				t.Fatalf("Spawn %s failed: %v", chType, err)
+			}
+
+			ns := sharedNamespace
+			name := challengeName(req.ChallengeID)
+			if chType == runtime.TypeWebPrivate {
+				ns = instanceNamespace(req.InstanceID)
+				name = perUserResourceName
+			}
+
+			deploy, err := client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get deployment %s/%s: %v", ns, name, err)
+			}
+			sc := deploy.Spec.Template.Spec.Containers[0].SecurityContext
+			if sc == nil {
+				t.Fatal("expected container SecurityContext to be non-nil")
+			}
+			if sc.ReadOnlyRootFilesystem == nil || *sc.ReadOnlyRootFilesystem {
+				t.Fatalf("expected ReadOnlyRootFilesystem=false, got %v", sc.ReadOnlyRootFilesystem)
+			}
+			if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
+				t.Fatalf("expected AllowPrivilegeEscalation=false, got %v", sc.AllowPrivilegeEscalation)
+			}
+			assertCapabilities(t, sc.Capabilities, []corev1.Capability{"ALL"}, []corev1.Capability{"NET_BIND_SERVICE"})
+		})
+	}
+}
+
+func TestDriver_SSHVsBoot2RootSecurityContextAndNetworkPolicy(t *testing.T) {
+	ctx := context.Background()
+	wantSSHCaps := []corev1.Capability{
+		"SETUID",
+		"SETGID",
+		"SYS_CHROOT",
+		"CHOWN",
+		"DAC_OVERRIDE",
+		"FOWNER",
+		"AUDIT_WRITE",
+		"KILL",
+		"NET_BIND_SERVICE",
+	}
+
+	cases := []struct {
+		name             string
+		chType           runtime.ChallengeType
+		instanceID       string
+		nodePort         int
+		wantAllowPrivEsc bool
+	}{
+		{
+			name:             "ssh disallows privilege escalation",
+			chType:           runtime.TypeSSH,
+			instanceID:       "ssh-sec-1",
+			nodePort:         32100,
+			wantAllowPrivEsc: false,
+		},
+		{
+			name:             "boot2root allows privilege escalation for SUID",
+			chType:           runtime.TypeBoot2Root,
+			instanceID:       "b2r-sec-1",
+			nodePort:         32101,
+			wantAllowPrivEsc: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, client, _ := newTestDriver(nil)
+
+			_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+				InstanceID:     tc.instanceID,
+				UserID:         "user-1",
+				ChallengeID:    "chall-ssh",
+				ChallengeType:  tc.chType,
+				Image:          "registry.local/challenges/ssh@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+				InternalPort:   22,
+				NodePort:       tc.nodePort,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			})
+			if err != nil {
+				t.Fatalf("Spawn %s failed: %v", tc.chType, err)
+			}
+
+			ns := instanceNamespace(tc.instanceID)
+			deploy, err := client.AppsV1().Deployments(ns).Get(ctx, perUserResourceName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get deployment: %v", err)
+			}
+
+			sc := deploy.Spec.Template.Spec.Containers[0].SecurityContext
+			if sc == nil {
+				t.Fatal("expected container SecurityContext to be non-nil")
+			}
+			if sc.RunAsNonRoot == nil || *sc.RunAsNonRoot {
+				t.Fatalf("expected RunAsNonRoot=false for %s, got %v", tc.chType, sc.RunAsNonRoot)
+			}
+			if sc.ReadOnlyRootFilesystem == nil || *sc.ReadOnlyRootFilesystem {
+				t.Fatalf("expected ReadOnlyRootFilesystem=false for %s, got %v", tc.chType, sc.ReadOnlyRootFilesystem)
+			}
+			if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation != tc.wantAllowPrivEsc {
+				t.Fatalf("expected AllowPrivilegeEscalation=%v for %s, got %v", tc.wantAllowPrivEsc, tc.chType, sc.AllowPrivilegeEscalation)
+			}
+			assertCapabilities(t, sc.Capabilities, []corev1.Capability{"ALL"}, wantSSHCaps)
+
+			// Verify SSH NetworkPolicy restricts ctf-system egress ONLY to app=challenge-api on TCP/8080.
+			np, err := client.NetworkingV1().NetworkPolicies(ns).Get(ctx, perUserResourceName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get network policy: %v", err)
+			}
+
+			ctfSystemRules := 0
+			for _, rule := range np.Spec.Egress {
+				targetsCTFSystem := false
+				for _, peer := range rule.To {
+					if peer.NamespaceSelector != nil && peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "ctf-system" {
+						targetsCTFSystem = true
+						if peer.PodSelector == nil || peer.PodSelector.MatchLabels["app"] != "challenge-api" {
+							t.Fatalf("ctf-system egress peer must restrict PodSelector to app=challenge-api, got %+v", peer.PodSelector)
+						}
+					}
+				}
+				if targetsCTFSystem {
+					ctfSystemRules++
+					if len(rule.Ports) != 1 {
+						t.Fatalf("ctf-system egress rule must allow exactly 1 port (TCP/8080), got %+v", rule.Ports)
+					}
+					p := rule.Ports[0]
+					if p.Protocol == nil || *p.Protocol != corev1.ProtocolTCP {
+						t.Fatalf("ctf-system egress port must be TCP, got %+v", p.Protocol)
+					}
+					if p.Port == nil || p.Port.IntVal != 8080 {
+						t.Fatalf("ctf-system egress port must be 8080, got %+v", p.Port)
+					}
+				}
+			}
+			if ctfSystemRules != 1 {
+				t.Fatalf("expected exactly 1 restricted ctf-system egress rule, got %d", ctfSystemRules)
+			}
+		})
+	}
+}

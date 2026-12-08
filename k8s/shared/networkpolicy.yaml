@@ -22,3 +22,5 @@ spec:
     ports:
     - port: 53
       protocol: UDP                                  # DNS のみ許可
+    - port: 53
+      protocol: TCP

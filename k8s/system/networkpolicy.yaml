@@ -1,0 +1,101 @@
+# ctf-system namespace 内のデータストア (PostgreSQL / Redis / Registry) を
+# 他 Namespace や不要な Pod から隔離するための NetworkPolicy 群。
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-ingress
+  namespace: ctf-system
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ctf-system
+      podSelector:
+        matchLabels:
+          app: challenge-api
+    ports:
+    - protocol: TCP
+      port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-ingress
+  namespace: ctf-system
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ctf-system
+      podSelector:
+        matchLabels:
+          app: challenge-api
+    ports:
+    - protocol: TCP
+      port: 6379
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: registry-ingress
+  namespace: ctf-system
+spec:
+  podSelector:
+    matchExpressions:
+    - key: app
+      operator: In
+      values:
+      - registry
+      - zot
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ctf-system
+      podSelector:
+        matchLabels:
+          app: challenge-api
+    ports:
+    - protocol: TCP
+      port: 5000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: challenge-api-ingress
+  namespace: ctf-system
+spec:
+  podSelector:
+    matchLabels:
+      app: challenge-api
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ctf-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system   # Traefik からの Ingress
+    - namespaceSelector:
+        matchLabels:
+          ctf/type: per-user-ssh                     # inst-* SSH/Boot2Root からの資格情報コールバック
+    ports:
+    - protocol: TCP
+      port: 8080
