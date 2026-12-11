@@ -1,0 +1,50 @@
+# Declarative local-path-provisioner configuration for 3-tier tainted k3s clusters.
+# When all 3 tiers (control-plane, system, challenge) carry NoSchedule taints:
+#   - coredns relies on k3s's built-in control-plane toleration and needs no override.
+#   - local-path-provisioner spawns dynamic helper Pods for PVC setup/teardown; this ConfigMap
+#     pins helperPod.yaml to ctf.io/pool=system with the matching NoSchedule toleration.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: local-path-config
+  namespace: kube-system
+data:
+  config.json: |-
+    {
+      "nodePathMap": [
+        {
+          "node": "DEFAULT_PATH_FOR_NON_LISTED_NODES",
+          "paths": ["/var/lib/rancher/k3s/storage"]
+        }
+      ]
+    }
+  setup: |-
+    #!/bin/sh
+    set -eu
+    mkdir -m 0777 -p "$VOL_DIR"
+  teardown: |-
+    #!/bin/sh
+    set -eu
+    rm -rf "$VOL_DIR"
+  helperPod.yaml: |-
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: helper-pod
+    spec:
+      priorityClassName: system-node-critical
+      nodeSelector:
+        ctf.io/pool: system
+      tolerations:
+        - key: node.kubernetes.io/disk-pressure
+          operator: Exists
+          effect: NoSchedule
+        - key: ctf.io/pool
+          operator: Equal
+          value: system
+          effect: NoSchedule
+      containers:
+        - name: helper-pod
+          image: rancher/mirrored-library-busybox:1.36.1
+          imagePullPolicy: IfNotPresent

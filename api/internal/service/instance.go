@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -310,6 +311,33 @@ func (s *InstanceService) DestroyExpiredInstances(ctx context.Context) (int, err
 	}
 
 	return destroyed, errors.Join(errs...)
+}
+
+// CleanupOrphanNamespaces は DB に未終了レコードが存在しない孤児 inst-* Namespace を
+// ドライバのオプショナルインタフェース経由で掃除する。
+func (s *InstanceService) CleanupOrphanNamespaces(ctx context.Context, gracePeriod time.Duration) (int, error) {
+	if s.driver == nil {
+		return 0, ErrRuntimeUnavailable
+	}
+
+	cleaner, ok := s.driver.(runtime.OrphanNamespaceCleaner)
+	if !ok {
+		return 0, nil
+	}
+
+	instances, err := s.db.Queries.ListAllInstances(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list all instances: %w", err)
+	}
+
+	activeIDs := make(map[string]struct{}, len(instances))
+	for _, inst := range instances {
+		if inst.Phase != "terminated" {
+			activeIDs[inst.ID.String()] = struct{}{}
+		}
+	}
+
+	return cleaner.CleanupOrphanNamespaces(ctx, activeIDs, gracePeriod)
 }
 
 func (s *InstanceService) RestartInstance(ctx context.Context, instanceID, userID string) error {

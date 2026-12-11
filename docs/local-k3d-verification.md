@@ -281,6 +281,78 @@ kubectl delete namespace inst-vap-test
 
 ---
 
+## Appendix: Kustomize (`k8s/apps/overlays/dev-k3d`) で `api` / `web` もクラスタ内起動する手順
+
+Step 2 では Go API をホスト側で直接起動しましたが、ArgoCD 移行を見据えた 2 層 IaC 構成（`k8s/apps/overlays/dev-k3d`）を使うと、`postgres` / `redis` に加えて **`challenge-api` と `web` もクラスタ内でまとめて稼働** させ、ローカル Traefik `IngressRoute` 経由で検証できます。
+
+> - Step 2.1 の旧 `k8s/system/` マニフェスト（`ctfbasis-env` Secret）とは構成が異なるため、新規作成した `k3d` クラスタ（Step 1 直後、または `scripts/dev-cluster.sh` 実行後）で試すことを推奨します。
+> - ローカルアクセス用の Traefik `IngressRoute`（`portal.127.0.0.1.nip.io` / `api.127.0.0.1.nip.io`、`entryPoints: [web]`）は **`k8s/apps/overlays/dev-k3d/ingressroutes.yaml` のみに完全隔離** されており、`k8s/apps/base/` および `k8s/apps/overlays/prod-proxmox/` には一切混入しません。
+
+### A.1 `challenge-api` / `web` イメージをビルドして `k3d-ctfbasis-reg:5000` へ Push
+
+ホスト側から `k3d-ctfbasis-reg` を名前解決できるようにしたうえで（Step 2.2 で `/etc/hosts` に `127.0.0.1 k3d-ctfbasis-reg` を未追加の場合のみ先頭 1 行を実行）、両イメージをビルド＆Push します。
+
+```bash
+# 未設定の場合のみ /etc/hosts にレジストリ名を追記
+grep -q "k3d-ctfbasis-reg" /etc/hosts || echo "127.0.0.1 k3d-ctfbasis-reg" | sudo tee -a /etc/hosts
+
+# API イメージのビルド & Push
+docker build -t k3d-ctfbasis-reg:5000/ctfbasis/api:dev api && docker push k3d-ctfbasis-reg:5000/ctfbasis/api:dev
+
+# Web イメージのビルド & Push（ローカル IngressRoute の API URL をビルド時注入）
+docker build --build-arg NEXT_PUBLIC_API_BASE_URL=http://api.127.0.0.1.nip.io:8080 -t k3d-ctfbasis-reg:5000/ctfbasis/web:dev web && docker push k3d-ctfbasis-reg:5000/ctfbasis/web:dev
+```
+
+### A.2 統一 Secret (`ctfbasis-secrets`) の作成
+
+`k8s/apps/` は実シークレットを Git に含めず、`ctf-system` 内の単一 Secret `ctfbasis-secrets`（全 8 キー）を `secretKeyRef` で参照します。ローカル専用のダミー値で作成します（空文字の 3 キーは `dev-k3d` では任意）。
+
+```bash
+kubectl create namespace ctf-system --dry-run=client -o yaml | kubectl apply -f -
+kubectl create secret generic ctfbasis-secrets -n ctf-system --from-literal=POSTGRES_DB=ctfbasis --from-literal=POSTGRES_USER=ctfbasis --from-literal=POSTGRES_PASSWORD=localdev_postgres_pass --from-literal=JWT_SECRET=localdev_jwt_secret_change_me --from-literal=INTERNAL_API_TOKEN=localdev_master_secret_change_me --from-literal=REGISTRY_PUSH_USERNAME= --from-literal=REGISTRY_PUSH_PASSWORD= --from-literal=CTFD_SSO_SECRET= --dry-run=client -o yaml | kubectl apply -f -
+```
+
+### A.3 Kustomize (`dev-k3d`) のデプロイ
+
+```bash
+kubectl apply -k k8s/apps/overlays/dev-k3d
+kubectl get pods,svc,ingressroute -n ctf-system -o wide
+```
+
+> `postgres` / `redis` / `challenge-api` / `web` の全 Pod が `Running` かつ `NODE` 列が `k3d-ctfbasis-dev-agent-0`（`ctf.io/pool=system`）に配置されていることを確認します。
+
+### A.4 DB マイグレーション実行とローカル `IngressRoute` 疎通確認
+
+`postgres` へポートフォワードして `goose` マイグレーションを適用し、ローカル Traefik `IngressRoute` 経由で API と Web ポータルの応答を確認します。
+
+```bash
+# DB マイグレーション（ポートフォワードをバックグラウンド起動して goose 実行）
+kubectl port-forward -n ctf-system svc/postgres 5432:5432 &
+go run github.com/pressly/goose/v3/cmd/goose@latest -dir api/db/migrations postgres "postgres://ctfbasis:localdev_postgres_pass@127.0.0.1:5432/ctfbasis?sslmode=disable" up
+
+# クラスタ内 API / Web のローカル IngressRoute 確認
+curl -i http://api.127.0.0.1.nip.io:8080/health
+curl -I http://portal.127.0.0.1.nip.io:8080
+```
+
+- **合格**: `http://api.127.0.0.1.nip.io:8080/health` が `200 OK`、`http://portal.127.0.0.1.nip.io:8080` が `200 OK`（または Next.js の正常リダイレクト）を返す。
+
+### A.5 プラットフォームポリシー (`k8s/platform/policies`) のローカル適用メモ
+
+本番用のセキュリティポリシー群（3 つの `ValidatingAdmissionPolicy`・`RuntimeClass`・`CiliumClusterwideNetworkPolicy`）は `k8s/platform/policies/` にまとまっています。
+
+- **Cilium 導入済みクラスタ**: Kustomize で一括適用できます。
+  ```bash
+  kubectl apply -k k8s/platform/policies
+  ```
+- **標準 CNI の `k3d`（Cilium CRD なし）**: `CiliumClusterwideNetworkPolicy` の適用でエラーになるため、`ValidatingAdmissionPolicy`（`restrict-challenge-api-scope` / `deny-privileged-challenge-pods` / `require-system-pool-selector`）のみを直接適用して検証します。
+  ```bash
+  kubectl apply -f k8s/platform/policies/validating-admission-policy.yaml
+  kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding
+  ```
+
+---
+
 ## Step 4: 停止・再開・完全削除（後片付け）
 
 作業を終えるときはクラスタを止めるだけでメモリを即座に解放できます。

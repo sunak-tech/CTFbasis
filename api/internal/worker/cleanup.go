@@ -2,11 +2,14 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/sunak-tech/CTFbasis/api/internal/service"
 )
+
+const defaultOrphanNamespaceGracePeriod = 5 * time.Minute
 
 // CleanupWorker は TTL を過ぎたインスタンスを定期的に破棄する
 // バックグラウンドワーカー。
@@ -41,5 +44,13 @@ func (w *CleanupWorker) runOnce(ctx context.Context) {
 	}
 	if destroyed > 0 {
 		slog.Info("cleanup worker: destroyed expired instances", "count", destroyed)
+	}
+
+	cleaned, err := w.instanceService.CleanupOrphanNamespaces(ctx, defaultOrphanNamespaceGracePeriod)
+	if err != nil && !errors.Is(err, service.ErrRuntimeUnavailable) {
+		slog.Error("cleanup worker: cleanup orphan namespaces", "err", err)
+	}
+	if cleaned > 0 {
+		slog.Info("cleanup worker: cleaned orphan namespaces", "count", cleaned)
 	}
 }

@@ -1,0 +1,53 @@
+# CTFbasis Track A - Cluster Platform Add-ons (Helmfile)
+# ArgoCD migration-ready platform layer.
+# Usage: helmfile -f k8s/platform/helmfile.yaml sync
+
+repositories:
+  - name: cilium
+    url: https://helm.cilium.io/
+  - name: jetstack
+    url: https://charts.jetstack.io
+  - name: traefik
+    url: https://traefik.github.io/charts
+  - name: project-zot
+    url: https://zotregistry.dev/helm-charts
+
+releases:
+  - name: cilium
+    namespace: kube-system
+    chart: cilium/cilium
+    version: "1.16.5"
+    values:
+      - ./cilium/values.yaml
+
+  - name: cert-manager
+    namespace: cert-manager
+    createNamespace: true
+    chart: jetstack/cert-manager
+    version: "v1.16.2"
+    needs:
+      - kube-system/cilium
+    values:
+      - ./cert-manager/values.yaml
+
+  - name: traefik
+    namespace: kube-system
+    chart: traefik/traefik
+    version: "33.2.1"
+    needs:
+      - kube-system/cilium
+    values:
+      - ./traefik/values.yaml
+
+  - name: zot
+    namespace: ctf-system
+    createNamespace: true
+    chart: project-zot/zot
+    version: "0.1.68"
+    needs:
+      - cert-manager/cert-manager
+    values:
+      - ./zot/values.yaml
+
+  # Phase 6 (deferred): Tetragon eBPF runtime security & observability stack
+  # (kube-prometheus-stack, loki, alloy) will be added here in a future phase.

@@ -1,0 +1,49 @@
+# Cluster-wide Cilium Egress isolation for all Challenge Pods (ctf-shared and inst-* namespaces)
+# Blocks RFC1918 LAN, link-local/cloud metadata (169.254.0.0/16), host/remote-node/kube-apiserver,
+# and direct access to ctf-system data services (postgres/redis/zot).
+# Pod CIDR (10.42.0.0/16) and Service CIDR (10.43.0.0/16) are excluded from the 10.0.0.0/8 deny so
+# CoreDNS (:53) and explicit SSH -> challenge-api:8080 callbacks remain governed by per-namespace NetworkPolicies.
+
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: deny-challenge-egress-to-internal-and-lan
+spec:
+  description: "Deny challenge pods (ctf-shared and inst-*) from reaching RFC1918 LAN, link-local/metadata, control-plane/nodes, and ctf-system DB/registry"
+  endpointSelector:
+    matchExpressions:
+      - key: io.cilium.k8s.namespace.labels.ctf/type
+        operator: In
+        values:
+          - shared
+          - per-user-web
+          - per-user-pwn
+          - per-user-ssh
+  egressDeny:
+    - toEntities:
+        - host
+        - remote-node
+        - kube-apiserver
+    - toCIDRSet:
+        - cidr: 10.0.0.0/8
+          except:
+            - 10.42.0.0/16
+            - 10.43.0.0/16
+        - cidr: 172.16.0.0/12
+        - cidr: 192.168.0.0/16
+        - cidr: 169.254.0.0/16
+        - cidr: fc00::/7
+        - cidr: fe80::/10
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: ctf-system
+            app: postgres
+        - matchLabels:
+            io.kubernetes.pod.namespace: ctf-system
+            app: redis
+        - matchLabels:
+            io.kubernetes.pod.namespace: ctf-system
+            app.kubernetes.io/name: zot
+        - matchLabels:
+            io.kubernetes.pod.namespace: ctf-system
+            app: registry

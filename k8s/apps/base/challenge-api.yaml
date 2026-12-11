@@ -1,0 +1,153 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ctfbasis-config
+  namespace: ctf-system
+data:
+  DEBUG: "false"
+  PORT: "8080"
+  IN_CLUSTER: "true"
+  POSTGRES_HOST: "postgres.ctf-system.svc.cluster.local"
+  POSTGRES_PORT: "5432"
+  REDIS_URL: "redis://redis.ctf-system.svc.cluster.local:6379"
+  BASE_DOMAIN: "challs.example.com"
+  CONNECT_HOST: "play.challs.example.com"
+  ALLOWED_ORIGINS: "https://portal.example.org"
+  REGISTRY_URL: "zot.ctf-system.svc.cluster.local:5000"
+  REGISTRY_INSECURE: "false"
+  REGISTRY_CA_CERT_FILE: ""
+  DEFAULT_RUNTIME_CLASS: "gvisor"
+  CHALLENGE_NODE_POOL: "challenge"
+  ALLOW_SELF_REGISTER: "false"
+  MAX_ARTIFACT_MB: "512"
+  DEFAULT_TTL_SECONDS: "1800"
+  MAX_INSTANCES_PER_USER: "3"
+  TCP_PORT_RANGE_START: "30000"
+  TCP_PORT_RANGE_END: "31000"
+  SSH_PORT_RANGE_START: "32000"
+  SSH_PORT_RANGE_END: "32767"
+  CLEANUP_INTERVAL_SECONDS: "60"
+  INTERNAL_API_BASE_URL: "http://challenge-api.ctf-system.svc.cluster.local:8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: challenge-api
+  namespace: ctf-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: challenge-api
+  template:
+    metadata:
+      labels:
+        app: challenge-api
+    spec:
+      serviceAccountName: challenge-api
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: challenge-api
+          image: ctfbasis/api:latest
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: ctfbasis-config
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: POSTGRES_DB
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: POSTGRES_PASSWORD
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: JWT_SECRET
+            - name: INTERNAL_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: INTERNAL_API_TOKEN
+            - name: REGISTRY_PUSH_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: REGISTRY_PUSH_USERNAME
+                  optional: true
+            - name: REGISTRY_PUSH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: REGISTRY_PUSH_PASSWORD
+                  optional: true
+            - name: CTFD_SSO_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: CTFD_SSO_SECRET
+                  optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: challenge-api
+  namespace: ctf-system
+spec:
+  type: ClusterIP
+  selector:
+    app: challenge-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

@@ -1,0 +1,30 @@
+# ローカル k3d 開発専用の Traefik IngressRoute（dev-k3d overlay のみに隔離）
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: ctfbasis-web-dev
+  namespace: ctf-system
+spec:
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`portal.127.0.0.1.nip.io`)
+      kind: Rule
+      services:
+        - name: web
+          port: 3000
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: ctfbasis-api-dev
+  namespace: ctf-system
+spec:
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`api.127.0.0.1.nip.io`)
+      kind: Rule
+      services:
+        - name: challenge-api
+          port: 8080

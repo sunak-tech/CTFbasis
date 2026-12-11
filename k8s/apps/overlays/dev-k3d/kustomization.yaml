@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - ingressroutes.yaml
+
+images:
+  - name: ctfbasis/api
+    newName: k3d-ctfbasis-reg:5000/ctfbasis/api
+    newTag: dev
+  - name: ctfbasis/web
+    newName: k3d-ctfbasis-reg:5000/ctfbasis/web
+    newTag: dev
+
+patches:
+  - path: patch-dev.yaml

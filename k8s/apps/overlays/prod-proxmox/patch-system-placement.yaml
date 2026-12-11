@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: ctf-system
+spec:
+  template:
+    spec:
+      nodeSelector:
+        ctf.io/pool: system
+      tolerations:
+        - key: ctf.io/pool
+          operator: Equal
+          value: system
+          effect: NoSchedule
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: ctf-system
+spec:
+  template:
+    spec:
+      nodeSelector:
+        ctf.io/pool: system
+      tolerations:
+        - key: ctf.io/pool
+          operator: Equal
+          value: system
+          effect: NoSchedule
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: challenge-api
+  namespace: ctf-system
+spec:
+  template:
+    spec:
+      nodeSelector:
+        ctf.io/pool: system
+      tolerations:
+        - key: ctf.io/pool
+          operator: Equal
+          value: system
+          effect: NoSchedule
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: ctf-system
+spec:
+  template:
+    spec:
+      nodeSelector:
+        ctf.io/pool: system
+      tolerations:
+        - key: ctf.io/pool
+          operator: Equal
+          value: system
+          effect: NoSchedule
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: ctf-system
+spec:
+  template:
+    spec:
+      nodeSelector:
+        ctf.io/pool: system
+      tolerations:
+        - key: ctf.io/pool
+          operator: Equal
+          value: system
+          effect: NoSchedule

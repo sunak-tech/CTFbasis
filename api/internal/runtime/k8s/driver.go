@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -41,6 +42,8 @@ var ingressRouteGVR = schema.GroupVersionResource{
 	Version:  "v1alpha1",
 	Resource: "ingressroutes",
 }
+
+var _ runtime.OrphanNamespaceCleaner = (*Driver)(nil)
 
 type Driver struct {
 	client              kubernetes.Interface
@@ -401,6 +404,60 @@ func (d *Driver) Restart(ctx context.Context, ref runtime.InstanceRef) error {
 
 	_, err = d.client.AppsV1().Deployments(namespace).Update(ctx, deploy, metav1.UpdateOptions{})
 	return err
+}
+
+// CleanupOrphanNamespaces は per-user Namespace (inst-<uuid>) のうち、
+// すべての安全条件を満たす孤児 Namespace のみを削除する。
+//   1. Namespace 名が inst-<uuid> 形式であること
+//   2. ラベル ctf/type が存在すること（手動作成 Namespace を保護）
+//   3. DeletionTimestamp == nil（既に削除進行中でないこと）
+//   4. CreationTimestamp から gracePeriod 以上経過していること（起動処理中との競合防止）
+//   5. activeIDs に含まれないこと（DB の未終了インスタンスを保護）
+func (d *Driver) CleanupOrphanNamespaces(ctx context.Context, activeIDs map[string]struct{}, gracePeriod time.Duration) (int, error) {
+	nsList, err := d.client.CoreV1().Namespaces().List(ctx, metav1.ListOptions{
+		LabelSelector: "ctf/type",
+	})
+	if err != nil {
+		return 0, fmt.Errorf("list managed namespaces: %w", err)
+	}
+
+	propagation := metav1.DeletePropagationBackground
+	deleteOpts := metav1.DeleteOptions{PropagationPolicy: &propagation}
+
+	var deleted int
+	var errs []error
+	for _, ns := range nsList.Items {
+		if !strings.HasPrefix(ns.Name, "inst-") {
+			continue
+		}
+		instanceID := strings.TrimPrefix(ns.Name, "inst-")
+		if _, err := uuid.Parse(instanceID); err != nil {
+			continue
+		}
+		if ns.Labels["ctf/type"] == "" {
+			continue
+		}
+		if ns.DeletionTimestamp != nil {
+			continue
+		}
+		if ns.CreationTimestamp.IsZero() || time.Since(ns.CreationTimestamp.Time) < gracePeriod {
+			continue
+		}
+		if _, active := activeIDs[instanceID]; active {
+			continue
+		}
+
+		if err := d.client.CoreV1().Namespaces().Delete(ctx, ns.Name, deleteOpts); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("delete orphan namespace %s: %w", ns.Name, err))
+			continue
+		}
+		deleted++
+	}
+
+	return deleted, errors.Join(errs...)
 }
 
 func (d *Driver) ensureNamespace(ctx context.Context) error {

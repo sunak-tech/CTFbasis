@@ -1,6 +1,9 @@
 package runtime
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type ChallengeType string
 
@@ -82,4 +85,10 @@ type RuntimeDriver interface {
 	Destroy(ctx context.Context, ref InstanceRef) error
 	Status(ctx context.Context, ref InstanceRef) (*InstanceStatus, error)
 	Restart(ctx context.Context, ref InstanceRef) error
+}
+
+// OrphanNamespaceCleaner は per-user Namespace を管理するドライバが実装する
+// オプショナルインタフェース。DB に未終了レコードが存在しない孤児 Namespace を掃除する。
+type OrphanNamespaceCleaner interface {
+	CleanupOrphanNamespaces(ctx context.Context, activeIDs map[string]struct{}, gracePeriod time.Duration) (int, error)
 }

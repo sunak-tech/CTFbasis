@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -692,5 +693,140 @@ func TestDriver_SSHVsBoot2RootSecurityContextAndNetworkPolicy(t *testing.T) {
 				t.Fatalf("expected exactly 1 restricted ctf-system egress rule, got %d", ctfSystemRules)
 			}
 		})
+	}
+}
+
+func TestDriver_CleanupOrphanNamespaces(t *testing.T) {
+	var _ runtime.OrphanNamespaceCleaner = (*Driver)(nil)
+
+	ctx := context.Background()
+	now := time.Now()
+	delTime := metav1.NewTime(now.Add(-1 * time.Minute))
+
+	const (
+		orphanPwnID    = "11111111-1111-4111-8111-111111111111"
+		orphanWebID    = "11111111-1111-4111-8111-111111111112"
+		recentID       = "22222222-2222-4222-8222-222222222222"
+		unlabeledID    = "33333333-3333-4333-8333-333333333333"
+		activeID       = "44444444-4444-4444-8444-444444444444"
+		terminatingID  = "55555555-5555-4555-8555-555555555555"
+	)
+
+	seedNamespaces := []*corev1.Namespace{
+		// Case 1a: Managed inst-<uuid> with ctf/type label, created > 5m ago, NOT in activeIDs -> DELETED.
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "inst-" + orphanPwnID,
+				Labels:            map[string]string{"ctf/type": "per-user-pwn"},
+				CreationTimestamp: metav1.NewTime(now.Add(-10 * time.Minute)),
+			},
+		},
+		// Case 1b: Second managed orphan -> DELETED (verifies count increments).
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "inst-" + orphanWebID,
+				Labels:            map[string]string{"ctf/type": "per-user-web"},
+				CreationTimestamp: metav1.NewTime(now.Add(-6 * time.Minute)),
+			},
+		},
+		// Case 2: Managed inst-<uuid> with ctf/type label, created < 5m ago (2m ago), NOT in activeIDs -> KEPT.
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "inst-" + recentID,
+				Labels:            map[string]string{"ctf/type": "per-user-web"},
+				CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Minute)),
+			},
+		},
+		// Case 3a: Unmanaged manual namespace inst-vap-test WITHOUT ctf/type label, created > 10m ago -> KEPT.
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "inst-vap-test",
+				CreationTimestamp: metav1.NewTime(now.Add(-15 * time.Minute)),
+			},
+		},
+		// Case 3b: Unmanaged inst-<uuid> WITHOUT ctf/type label, created > 10m ago -> KEPT.
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "inst-" + unlabeledID,
+				CreationTimestamp: metav1.NewTime(now.Add(-15 * time.Minute)),
+			},
+		},
+		// Case 4: Managed inst-<uuid> with ctf/type label, created > 10m ago, PRESENT in activeIDs -> KEPT.
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "inst-" + activeID,
+				Labels:            map[string]string{"ctf/type": "per-user-ssh"},
+				CreationTimestamp: metav1.NewTime(now.Add(-15 * time.Minute)),
+			},
+		},
+		// Case 5: Managed inst-<uuid> with ctf/type label, created > 10m ago, NOT in activeIDs,
+		// but already has non-nil DeletionTimestamp -> SKIPPED (not counted as newly deleted).
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "inst-" + terminatingID,
+				Labels:            map[string]string{"ctf/type": "per-user-pwn"},
+				CreationTimestamp: metav1.NewTime(now.Add(-15 * time.Minute)),
+				DeletionTimestamp: &delTime,
+			},
+		},
+		// Case 6: Non-UUID inst-not-a-uuid even with ctf/type label, created > 10m ago -> KEPT.
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "inst-not-a-uuid",
+				Labels:            map[string]string{"ctf/type": "per-user-pwn"},
+				CreationTimestamp: metav1.NewTime(now.Add(-15 * time.Minute)),
+			},
+		},
+		// Non-inst namespace -> KEPT.
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "ctf-system",
+				CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour)),
+			},
+		},
+	}
+
+	driver, client, _ := newTestDriver(nil)
+	for _, ns := range seedNamespaces {
+		if _, err := client.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("seed namespace %q: %v", ns.Name, err)
+		}
+	}
+
+	activeIDs := map[string]struct{}{
+		activeID: {},
+	}
+
+	deleted, err := driver.CleanupOrphanNamespaces(ctx, activeIDs, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("CleanupOrphanNamespaces returned unexpected error: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("CleanupOrphanNamespaces deleted = %d, want 2", deleted)
+	}
+
+	wantDeleted := []string{
+		"inst-" + orphanPwnID,
+		"inst-" + orphanWebID,
+	}
+	for _, name := range wantDeleted {
+		if _, err := client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected orphan namespace %q to be deleted, got err=%v", name, err)
+		}
+	}
+
+	wantKept := []string{
+		"inst-" + recentID,
+		"inst-vap-test",
+		"inst-" + unlabeledID,
+		"inst-" + activeID,
+		"inst-" + terminatingID,
+		"inst-not-a-uuid",
+		"ctf-system",
+	}
+	for _, name := range wantKept {
+		if _, err := client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{}); err != nil {
+			t.Fatalf("expected namespace %q to be kept, got err=%v", name, err)
+		}
 	}
 }

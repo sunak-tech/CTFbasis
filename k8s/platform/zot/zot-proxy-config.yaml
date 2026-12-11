@@ -1,0 +1,39 @@
+# Lightweight reverse-proxy ConfigMap for Zot OCI Registry
+# Terminates TLS on :5000 (using zot-tls-secret) and blocks /v2/_catalog and
+# /v2/*/tags/list with 403 Forbidden so node-puller / unauthorized callers cannot
+# enumerate other challenge images (all image pulls use immutable @sha256 digests).
+# When enabled as a sidecar, configure Zot to listen on 127.0.0.1:5001 (HTTP)
+# while keeping Zot htpasswd + accessControl active.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zot-proxy-config
+  namespace: ctf-system
+  labels:
+    app.kubernetes.io/name: zot-proxy
+    app.kubernetes.io/part-of: ctfbasis
+data:
+  zot-proxy.conf: |-
+    server {
+        listen 5000 ssl;
+        ssl_certificate     /etc/zot/tls/tls.crt;
+        ssl_certificate_key /etc/zot/tls/tls.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        client_max_body_size 0;
+
+        # Block repository catalog and tag enumeration for all callers
+        location = /v2/_catalog {
+            return 403;
+        }
+        location ~ ^/v2/.+/tags/list$ {
+            return 403;
+        }
+
+        location / {
+            proxy_pass http://127.0.0.1:5001;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_buffering off;
+        }
+    }

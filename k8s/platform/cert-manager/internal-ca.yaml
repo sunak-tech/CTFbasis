@@ -1,0 +1,67 @@
+# Internal Root CA bootstrap and Zot OCI Registry TLS Certificate
+# Apply after cert-manager is Ready and ctf-system namespace exists.
+
+# 1. Self-signed bootstrap ClusterIssuer
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ctf-selfsigned-bootstrap
+spec:
+  selfSigned: {}
+---
+# 2. Internal Root CA Certificate (5-year validity)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ctf-internal-root-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: ctfbasis-internal-root-ca
+  secretName: ctf-internal-root-ca-secret
+  duration: 43800h # 5 years
+  renewBefore: 8760h # renew 1 year before expiry
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: ctf-selfsigned-bootstrap
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# 3. Internal Root CA ClusterIssuer
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ctf-internal-ca-issuer
+spec:
+  ca:
+    secretName: ctf-internal-root-ca-secret
+---
+# 4. Zot OCI Registry Server Certificate
+# Includes cluster-internal DNS SANs (for challenge-api) and Tier 2 System Worker IP (for containerd pull)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: zot-tls-cert
+  namespace: ctf-system
+spec:
+  secretName: zot-tls-secret
+  duration: 8760h # 1 year
+  renewBefore: 720h # renew 30 days before expiry
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+    - server auth
+  dnsNames:
+    - zot
+    - zot.ctf-system
+    - zot.ctf-system.svc
+    - zot.ctf-system.svc.cluster.local
+  ipAddresses:
+    - 10.10.20.20 # Tier 2 System Worker VM internal IP
+  issuerRef:
+    name: ctf-internal-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
