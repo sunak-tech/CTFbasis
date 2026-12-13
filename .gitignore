@@ -70,6 +70,7 @@ coverage/
 .nyc_output/
 
 #docs
+myself
 
 lazygit
 .agents
