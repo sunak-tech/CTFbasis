@@ -27,7 +27,7 @@ func (q *Queries) CountChallengesByPublished(ctx context.Context) ([]CountChalle
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CountChallengesByPublishedRow
+	items := []CountChallengesByPublishedRow{}
 	for rows.Next() {
 		var i CountChallengesByPublishedRow
 		if err := rows.Scan(&i.Published, &i.Count); err != nil {
@@ -45,18 +45,19 @@ func (q *Queries) CountChallengesByPublished(ctx context.Context) ([]CountChalle
 }
 
 const createChallenge = `-- name: CreateChallenge :one
-INSERT INTO challenges (title, description, category, difficulty, author_id, type)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at
+INSERT INTO challenges (title, description, category, difficulty, author_id, type, runtime_class)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class
 `
 
 type CreateChallengeParams struct {
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
-	Category    string    `json:"category"`
-	Difficulty  string    `json:"difficulty"`
-	AuthorID    uuid.UUID `json:"author_id"`
-	Type        string    `json:"type"`
+	Title        string    `json:"title"`
+	Description  string    `json:"description"`
+	Category     string    `json:"category"`
+	Difficulty   string    `json:"difficulty"`
+	AuthorID     uuid.UUID `json:"author_id"`
+	Type         string    `json:"type"`
+	RuntimeClass string    `json:"runtime_class"`
 }
 
 func (q *Queries) CreateChallenge(ctx context.Context, arg CreateChallengeParams) (Challenge, error) {
@@ -67,6 +68,7 @@ func (q *Queries) CreateChallenge(ctx context.Context, arg CreateChallengeParams
 		arg.Difficulty,
 		arg.AuthorID,
 		arg.Type,
+		arg.RuntimeClass,
 	)
 	var i Challenge
 	err := row.Scan(
@@ -86,6 +88,7 @@ func (q *Queries) CreateChallenge(ctx context.Context, arg CreateChallengeParams
 		&i.Published,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RuntimeClass,
 	)
 	return i, err
 }
@@ -100,7 +103,7 @@ func (q *Queries) DeleteChallenge(ctx context.Context, id uuid.UUID) error {
 }
 
 const getChallenge = `-- name: GetChallenge :one
-SELECT id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at FROM challenges WHERE id = $1
+SELECT id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class FROM challenges WHERE id = $1
 `
 
 func (q *Queries) GetChallenge(ctx context.Context, id uuid.UUID) (Challenge, error) {
@@ -123,12 +126,13 @@ func (q *Queries) GetChallenge(ctx context.Context, id uuid.UUID) (Challenge, er
 		&i.Published,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RuntimeClass,
 	)
 	return i, err
 }
 
 const listAllChallenges = `-- name: ListAllChallenges :many
-SELECT id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at FROM challenges ORDER BY created_at DESC
+SELECT id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class FROM challenges ORDER BY created_at DESC
 `
 
 func (q *Queries) ListAllChallenges(ctx context.Context) ([]Challenge, error) {
@@ -137,7 +141,7 @@ func (q *Queries) ListAllChallenges(ctx context.Context) ([]Challenge, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Challenge
+	items := []Challenge{}
 	for rows.Next() {
 		var i Challenge
 		if err := rows.Scan(
@@ -157,6 +161,7 @@ func (q *Queries) ListAllChallenges(ctx context.Context) ([]Challenge, error) {
 			&i.Published,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RuntimeClass,
 		); err != nil {
 			return nil, err
 		}
@@ -172,7 +177,7 @@ func (q *Queries) ListAllChallenges(ctx context.Context) ([]Challenge, error) {
 }
 
 const listChallengesByAuthor = `-- name: ListChallengesByAuthor :many
-SELECT id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at FROM challenges WHERE author_id = $1 ORDER BY created_at DESC
+SELECT id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class FROM challenges WHERE author_id = $1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListChallengesByAuthor(ctx context.Context, authorID uuid.UUID) ([]Challenge, error) {
@@ -181,7 +186,7 @@ func (q *Queries) ListChallengesByAuthor(ctx context.Context, authorID uuid.UUID
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Challenge
+	items := []Challenge{}
 	for rows.Next() {
 		var i Challenge
 		if err := rows.Scan(
@@ -201,6 +206,7 @@ func (q *Queries) ListChallengesByAuthor(ctx context.Context, authorID uuid.UUID
 			&i.Published,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RuntimeClass,
 		); err != nil {
 			return nil, err
 		}
@@ -216,7 +222,7 @@ func (q *Queries) ListChallengesByAuthor(ctx context.Context, authorID uuid.UUID
 }
 
 const listPublishedChallenges = `-- name: ListPublishedChallenges :many
-SELECT id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at FROM challenges WHERE published = true ORDER BY created_at DESC
+SELECT id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class FROM challenges WHERE published = true ORDER BY created_at DESC
 `
 
 func (q *Queries) ListPublishedChallenges(ctx context.Context) ([]Challenge, error) {
@@ -225,7 +231,7 @@ func (q *Queries) ListPublishedChallenges(ctx context.Context) ([]Challenge, err
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Challenge
+	items := []Challenge{}
 	for rows.Next() {
 		var i Challenge
 		if err := rows.Scan(
@@ -245,6 +251,7 @@ func (q *Queries) ListPublishedChallenges(ctx context.Context) ([]Challenge, err
 			&i.Published,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RuntimeClass,
 		); err != nil {
 			return nil, err
 		}
@@ -262,7 +269,7 @@ func (q *Queries) ListPublishedChallenges(ctx context.Context) ([]Challenge, err
 const publishChallenge = `-- name: PublishChallenge :one
 UPDATE challenges SET published = true, updated_at = NOW()
 WHERE id = $1
-RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at
+RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class
 `
 
 func (q *Queries) PublishChallenge(ctx context.Context, id uuid.UUID) (Challenge, error) {
@@ -285,6 +292,7 @@ func (q *Queries) PublishChallenge(ctx context.Context, id uuid.UUID) (Challenge
 		&i.Published,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RuntimeClass,
 	)
 	return i, err
 }
@@ -292,7 +300,7 @@ func (q *Queries) PublishChallenge(ctx context.Context, id uuid.UUID) (Challenge
 const unpublishChallenge = `-- name: UnpublishChallenge :one
 UPDATE challenges SET published = false, updated_at = NOW()
 WHERE id = $1
-RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at
+RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class
 `
 
 func (q *Queries) UnpublishChallenge(ctx context.Context, id uuid.UUID) (Challenge, error) {
@@ -315,6 +323,7 @@ func (q *Queries) UnpublishChallenge(ctx context.Context, id uuid.UUID) (Challen
 		&i.Published,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RuntimeClass,
 	)
 	return i, err
 }
@@ -323,7 +332,7 @@ const updateChallengeArtifact = `-- name: UpdateChallengeArtifact :one
 UPDATE challenges
 SET image = $2, internal_port = $3, compose_hash = $4, updated_at = NOW()
 WHERE id = $1
-RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at
+RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class
 `
 
 type UpdateChallengeArtifactParams struct {
@@ -358,15 +367,16 @@ func (q *Queries) UpdateChallengeArtifact(ctx context.Context, arg UpdateChallen
 		&i.Published,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RuntimeClass,
 	)
 	return i, err
 }
 
 const updateChallengeMetadata = `-- name: UpdateChallengeMetadata :one
 UPDATE challenges
-SET title = $2, resource_cpu = $3, resource_memory = $4, ttl_seconds = $5, updated_at = NOW()
+SET title = $2, resource_cpu = $3, resource_memory = $4, ttl_seconds = $5, runtime_class = $6, updated_at = NOW()
 WHERE id = $1
-RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at
+RETURNING id, title, description, category, difficulty, author_id, type, image, internal_port, compose_hash, resource_cpu, resource_memory, ttl_seconds, published, created_at, updated_at, runtime_class
 `
 
 type UpdateChallengeMetadataParams struct {
@@ -375,6 +385,7 @@ type UpdateChallengeMetadataParams struct {
 	ResourceCpu    string    `json:"resource_cpu"`
 	ResourceMemory string    `json:"resource_memory"`
 	TtlSeconds     int32     `json:"ttl_seconds"`
+	RuntimeClass   string    `json:"runtime_class"`
 }
 
 func (q *Queries) UpdateChallengeMetadata(ctx context.Context, arg UpdateChallengeMetadataParams) (Challenge, error) {
@@ -384,6 +395,7 @@ func (q *Queries) UpdateChallengeMetadata(ctx context.Context, arg UpdateChallen
 		arg.ResourceCpu,
 		arg.ResourceMemory,
 		arg.TtlSeconds,
+		arg.RuntimeClass,
 	)
 	var i Challenge
 	err := row.Scan(
@@ -403,6 +415,7 @@ func (q *Queries) UpdateChallengeMetadata(ctx context.Context, arg UpdateChallen
 		&i.Published,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RuntimeClass,
 	)
 	return i, err
 }

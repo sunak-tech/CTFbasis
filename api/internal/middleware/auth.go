@@ -13,27 +13,31 @@ const (
 )
 
 func JWT(secret, algorithm string) echo.MiddlewareFunc {
-    if algorithm == "" {
-        algorithm = jwt.SigningMethodHS256.Alg()
-    }
+	if algorithm == "" {
+		algorithm = jwt.SigningMethodHS256.Alg()
+	}
 
-    return echojwt.WithConfig(echojwt.Config{
-        SigningKey:    []byte(secret),
-        SigningMethod: algorithm,
-        NewClaimsFunc: func(c echo.Context) jwt.Claims {
-            return &auth.Claims{}
-        },
-        SuccessHandler: func(c echo.Context) {
-            token, ok := c.Get("user").(*jwt.Token)
-            if !ok {
-                return
-            }
-            claims, ok := token.Claims.(*auth.Claims)
-            if !ok {
-                return
-            }
-            c.Set(CtxUserID, claims.UserID)
-            c.Set(CtxRole, claims.Role)
-        },
-    })
+	jwtMiddleware := echojwt.WithConfig(echojwt.Config{
+		SigningKey:    []byte(secret),
+		SigningMethod: algorithm,
+		NewClaimsFunc: func(c echo.Context) jwt.Claims {
+			return &auth.Claims{}
+		},
+	})
+
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return jwtMiddleware(func(c echo.Context) error {
+			token, ok := c.Get("user").(*jwt.Token)
+			if !ok {
+				return echo.ErrUnauthorized
+			}
+			claims, ok := token.Claims.(*auth.Claims)
+			if !ok || claims.TokenType != auth.TokenTypeAccess {
+				return echo.ErrUnauthorized
+			}
+			c.Set(CtxUserID, claims.UserID)
+			c.Set(CtxRole, claims.Role)
+			return next(c)
+		})
+	}
 }

@@ -1,0 +1,62 @@
+# Cilium eBPF CNI values (kube-proxy replacement + Hubble)
+# Paired with k3s server flags: flannel-backend=none, disable-network-policy=true, disable-kube-proxy=true
+
+kubeProxyReplacement: true
+# Update k8sServiceHost to match Tier 1 Control-Plane VM IP
+k8sServiceHost: "10.10.20.11"
+k8sServicePort: 6443
+
+routingMode: tunnel
+tunnelProtocol: vxlan
+tunnelPort: 8472
+
+ipam:
+  mode: kubernetes
+
+# Cilium agent DaemonSet must run on all 3 tiers (control-plane, system, challenge)
+tolerations:
+  - operator: Exists
+
+operator:
+  replicas: 1
+  nodeSelector:
+    ctf.io/pool: system
+  tolerations:
+    - key: "ctf.io/pool"
+      operator: "Equal"
+      value: "system"
+      effect: "NoSchedule"
+
+hubble:
+  enabled: true
+  metrics:
+    enabled:
+      - dns
+      - drop
+      - tcp
+      - flow
+      - icmp
+      - httpV2:exemplars=true;labelsContext=source_ip,source_namespace,source_workload,destination_ip,destination_namespace,destination_workload,traffic_direction
+  relay:
+    enabled: true
+    nodeSelector:
+      ctf.io/pool: system
+    tolerations:
+      - key: "ctf.io/pool"
+        operator: "Equal"
+        value: "system"
+        effect: "NoSchedule"
+  ui:
+    enabled: true
+    nodeSelector:
+      ctf.io/pool: system
+    tolerations:
+      - key: "ctf.io/pool"
+        operator: "Equal"
+        value: "system"
+        effect: "NoSchedule"
+
+prometheus:
+  enabled: true
+  serviceMonitor:
+    enabled: false # Enable in Phase 6 after monitoring stack is deployed

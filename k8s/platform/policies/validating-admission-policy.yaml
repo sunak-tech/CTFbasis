@@ -1,0 +1,129 @@
+# Kubernetes v1 ValidatingAdmissionPolicies (CEL) for CTFbasis defense-in-depth
+# 1. restrict-challenge-api-scope: confine challenge-api SA to ctf-shared and inst-* namespaces
+# 2. deny-privileged-challenge-pods: block privileged/host*/hostPath/SA-token-automount in challenge namespaces
+# 3. require-system-pool-selector: enforce explicit ctf.io/pool=system nodeSelector on all ctf-system Pods
+
+# Policy 1: Restrict challenge-api ServiceAccount scope
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-challenge-api-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["namespaces"]
+      - apiGroups: ["", "apps", "networking.k8s.io", "traefik.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["pods", "deployments", "services", "networkpolicies", "ingressroutes"]
+  matchConditions:
+    - name: is-challenge-api-sa
+      expression: "request.userInfo.username == 'system:serviceaccount:ctf-system:challenge-api'"
+  validations:
+    - expression: >
+        request.resource.resource == 'namespaces'
+          ? (request.operation == 'DELETE'
+              ? oldObject.metadata.name.startsWith('inst-')
+              : object.metadata.name.startsWith('inst-'))
+          : (request.namespace == 'ctf-shared' || request.namespace.startsWith('inst-'))
+      message: "challenge-api ServiceAccount may only manage inst-* namespaces and resources in ctf-shared or inst-* namespaces"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-challenge-api-scope-binding
+spec:
+  policyName: restrict-challenge-api-scope
+  validationActions:
+    - Deny
+---
+# Policy 2: Deny privileged / unsafe Pod configurations in challenge namespaces
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: deny-privileged-challenge-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "replicasets", "daemonsets", "statefulsets"]
+  matchConditions:
+    - name: is-challenge-namespace
+      expression: "request.namespace == 'ctf-shared' || request.namespace.startsWith('inst-')"
+  variables:
+    - name: podSpec
+      expression: "object.kind == 'Pod' ? object.spec : object.spec.template.spec"
+    - name: allContainers
+      expression: >
+        variables.podSpec.containers
+        + (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])
+        + (has(variables.podSpec.ephemeralContainers) ? variables.podSpec.ephemeralContainers : [])
+  validations:
+    - expression: "!(has(variables.podSpec.hostNetwork) && variables.podSpec.hostNetwork)"
+      message: "hostNetwork is forbidden in challenge namespaces"
+    - expression: "!(has(variables.podSpec.hostPID) && variables.podSpec.hostPID)"
+      message: "hostPID is forbidden in challenge namespaces"
+    - expression: "!(has(variables.podSpec.hostIPC) && variables.podSpec.hostIPC)"
+      message: "hostIPC is forbidden in challenge namespaces"
+    - expression: >
+        !has(variables.podSpec.volumes) ||
+        variables.podSpec.volumes.all(v, !has(v.hostPath))
+      message: "hostPath volumes are forbidden in challenge namespaces"
+    - expression: >
+        variables.allContainers.all(c,
+          !(has(c.securityContext) && has(c.securityContext.privileged) && c.securityContext.privileged))
+      message: "privileged containers are forbidden in challenge namespaces"
+    - expression: >
+        has(variables.podSpec.automountServiceAccountToken) &&
+        variables.podSpec.automountServiceAccountToken == false
+      message: "automountServiceAccountToken must be explicitly set to false in challenge namespaces"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: deny-privileged-challenge-pods-binding
+spec:
+  policyName: deny-privileged-challenge-pods
+  validationActions:
+    - Deny
+---
+# Policy 3: Require explicit ctf.io/pool=system nodeSelector on all Pods in ctf-system
+# Eliminates fallback scheduling so system workloads never drift onto other node tiers.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: require-system-pool-selector
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: is-ctf-system-namespace
+      expression: "request.namespace == 'ctf-system'"
+  validations:
+    - expression: "has(object.spec.nodeSelector) && 'ctf.io/pool' in object.spec.nodeSelector && object.spec.nodeSelector['ctf.io/pool'] == 'system'"
+      message: "All Pods in ctf-system must explicitly set spec.nodeSelector['ctf.io/pool'] == 'system'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: require-system-pool-selector-binding
+spec:
+  policyName: require-system-pool-selector
+  validationActions:
+    - Deny

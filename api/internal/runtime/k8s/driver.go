@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -40,17 +43,26 @@ var ingressRouteGVR = schema.GroupVersionResource{
 	Resource: "ingressroutes",
 }
 
+var _ runtime.OrphanNamespaceCleaner = (*Driver)(nil)
+
 type Driver struct {
-	client      kubernetes.Interface
-	dynamic     dynamic.Interface
-	baseDomain  string
-	connectHost string
+	client                kubernetes.Interface
+	dynamic               dynamic.Interface
+	baseDomain            string
+	connectHost           string
+	defaultRuntimeClass   string
+	challengeNodePool     string
+	ingressEntryPoint     string
+	ingressTLSEnabled     bool
+	ingressURLScheme      string
+	ingressPublicPort     int
+	nodePortTrafficPolicy corev1.ServiceExternalTrafficPolicy
 }
 
 func New(cfg *config.Config) (*Driver, error) {
 	var (
 		restCfg *rest.Config
-		err    error
+		err     error
 	)
 
 	if cfg.InCluster {
@@ -72,18 +84,62 @@ func New(cfg *config.Config) (*Driver, error) {
 		return nil, err
 	}
 
-	return &Driver{
-		client:      clientset,
-		dynamic:     dynamicClient,
-		baseDomain:  cfg.BaseDomain,
-		connectHost: cfg.ConnectHost,
-	}, nil
+	return NewWithClients(clientset, dynamicClient, cfg), nil
+}
+
+// NewWithClients は注入された Kubernetes クライアントで Driver を生成する。
+// ユニットテストで fake クライアントを差し込む用途にも使用する。
+func NewWithClients(client kubernetes.Interface, dynamicClient dynamic.Interface, cfg *config.Config) *Driver {
+	d := &Driver{
+		client:                client,
+		dynamic:               dynamicClient,
+		ingressEntryPoint:     "web",
+		ingressTLSEnabled:     false,
+		ingressURLScheme:      "https",
+		ingressPublicPort:     0,
+		nodePortTrafficPolicy: corev1.ServiceExternalTrafficPolicyLocal,
+	}
+	if cfg != nil {
+		d.baseDomain = cfg.BaseDomain
+		d.connectHost = cfg.ConnectHost
+		d.defaultRuntimeClass = cfg.DefaultRuntimeClass
+		d.challengeNodePool = cfg.ChallengeNodePool
+		if ep := strings.TrimSpace(cfg.IngressEntryPoint); ep != "" {
+			d.ingressEntryPoint = ep
+		}
+		d.ingressTLSEnabled = cfg.IngressTLSEnabled
+		if scheme := strings.ToLower(strings.TrimSpace(cfg.IngressURLScheme)); scheme != "" {
+			d.ingressURLScheme = scheme
+		}
+		if cfg.IngressPublicPort > 0 {
+			d.ingressPublicPort = cfg.IngressPublicPort
+		}
+		if strings.EqualFold(strings.TrimSpace(cfg.NodePortExternalTrafficPolicy), "Cluster") {
+			d.nodePortTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster
+		}
+	}
+	return d
+}
+
+// FormatChallengeURL は web_shared / web_private 問題向けの公開 URL を組み立てる。
+// scheme が空の場合は "https" を既定とし、port > 0 の場合のみ ":<port>" を付与する。
+func FormatChallengeURL(scheme, host string, port int) string {
+	s := strings.ToLower(strings.TrimSpace(scheme))
+	if s == "" {
+		s = "https"
+	}
+	if port > 0 {
+		return fmt.Sprintf("%s://%s:%d", s, host, port)
+	}
+	return fmt.Sprintf("%s://%s", s, host)
 }
 
 func (d *Driver) Spawn(ctx context.Context, req runtime.SpawnRequest) (*runtime.ConnectionInfo, error) {
 	switch req.ChallengeType {
 	case runtime.TypeWebShared:
 		return d.spawnWebShared(ctx, req)
+	case runtime.TypeWebPrivate:
+		return d.spawnWebPrivate(ctx, req)
 	case runtime.TypePwn:
 		return d.spawnPwn(ctx, req)
 	case runtime.TypeSSH, runtime.TypeBoot2Root:
@@ -97,7 +153,7 @@ func (d *Driver) Spawn(ctx context.Context, req runtime.SpawnRequest) (*runtime.
 // チャレンジタイプかどうかを返す。Destroy/Status/Restart の対象特定に使う。
 func isPerUserNamespaceType(t runtime.ChallengeType) bool {
 	switch t {
-	case runtime.TypePwn, runtime.TypeSSH, runtime.TypeBoot2Root:
+	case runtime.TypeWebPrivate, runtime.TypePwn, runtime.TypeSSH, runtime.TypeBoot2Root:
 		return true
 	default:
 		return false
@@ -126,13 +182,60 @@ func (d *Driver) spawnWebShared(ctx context.Context, req runtime.SpawnRequest) (
 	if err := d.reconcileNetworkPolicy(ctx, sharedNamespace, name, req); err != nil {
 		return nil, err
 	}
-	if err := d.applyIngressRoute(ctx, name, req); err != nil {
+	host := fmt.Sprintf("web-%s.%s", req.ChallengeID, d.baseDomain)
+	if err := d.applyIngressRoute(ctx, sharedNamespace, name, host); err != nil {
 		return nil, err
 	}
 
 	return &runtime.ConnectionInfo{
 		Type: runtime.ConnectionTypeURL,
-		URL:  fmt.Sprintf("https://web-%s.%s", req.ChallengeID, d.baseDomain),
+		URL:  FormatChallengeURL(d.ingressURLScheme, host, d.ingressPublicPort),
+	}, nil
+}
+
+// spawnWebPrivate は web_private チャレンジ用の per-user インスタンスを inst-<instanceID>
+// Namespace に生成し、Traefik IngressRoute 経由で専用サブドメインに公開する。
+func (d *Driver) spawnWebPrivate(ctx context.Context, req runtime.SpawnRequest) (conn *runtime.ConnectionInfo, err error) {
+	if req.Image == "" {
+		return nil, errors.New("image is required")
+	}
+	if req.InternalPort <= 0 {
+		return nil, errors.New("internal port is required")
+	}
+
+	namespace := instanceNamespace(req.InstanceID)
+	labels := map[string]string{
+		"ctf/type":      "per-user-web",
+		"ctf/user":      req.UserID,
+		"ctf/challenge": req.ChallengeID,
+	}
+	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
+		return nil, err
+	}
+
+	defer func() {
+		if err != nil {
+			d.cleanupNamespace(namespace)
+		}
+	}()
+
+	host := fmt.Sprintf("inst-%s.%s", req.InstanceID, d.baseDomain)
+	if err = d.reconcileDeployment(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+	if err = d.reconcileService(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+	if err = d.reconcileWebPrivateNetworkPolicy(ctx, namespace, perUserResourceName, req); err != nil {
+		return nil, err
+	}
+	if err = d.applyIngressRoute(ctx, namespace, perUserResourceName, host); err != nil {
+		return nil, err
+	}
+
+	return &runtime.ConnectionInfo{
+		Type: runtime.ConnectionTypeURL,
+		URL:  FormatChallengeURL(d.ingressURLScheme, host, d.ingressPublicPort),
 	}, nil
 }
 
@@ -256,12 +359,23 @@ func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
 	propagation := metav1.DeletePropagationBackground
 	deleteOpts := metav1.DeleteOptions{PropagationPolicy: &propagation}
 
-	_ = d.client.AppsV1().Deployments(sharedNamespace).Delete(ctx, name, deleteOpts)
-	_ = d.client.CoreV1().Services(sharedNamespace).Delete(ctx, name, deleteOpts)
-	_ = d.client.NetworkingV1().NetworkPolicies(sharedNamespace).Delete(ctx, name, deleteOpts)
-	_ = d.dynamic.Resource(ingressRouteGVR).Namespace(sharedNamespace).Delete(ctx, name, deleteOpts)
+	var errs []error
+	if err := d.client.AppsV1().Deployments(sharedNamespace).Delete(ctx, name, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+		errs = append(errs, fmt.Errorf("delete deployment %s: %w", name, err))
+	}
+	if err := d.client.CoreV1().Services(sharedNamespace).Delete(ctx, name, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+		errs = append(errs, fmt.Errorf("delete service %s: %w", name, err))
+	}
+	if err := d.client.NetworkingV1().NetworkPolicies(sharedNamespace).Delete(ctx, name, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+		errs = append(errs, fmt.Errorf("delete networkpolicy %s: %w", name, err))
+	}
+	if d.dynamic != nil {
+		if err := d.dynamic.Resource(ingressRouteGVR).Namespace(sharedNamespace).Delete(ctx, name, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("delete ingressroute %s: %w", name, err))
+		}
+	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.InstanceStatus, error) {
@@ -279,9 +393,7 @@ func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.
 				InstanceID: ref.InstanceID,
 				Phase:      runtime.PhaseFailed,
 				Ready:      false,
-			}
-			if ref.ChallengeType == runtime.TypeWebShared {
-				status.Connection = &runtime.ConnectionInfo{Type: runtime.ConnectionTypeURL, URL: fmt.Sprintf("https://web-%s.%s", ref.InstanceID, d.baseDomain)}
+				Connection: d.webConnectionInfo(ref),
 			}
 			return status, nil
 		}
@@ -298,11 +410,26 @@ func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.
 		InstanceID: ref.InstanceID,
 		Phase:      phase,
 		Ready:      ready,
-	}
-	if ref.ChallengeType == runtime.TypeWebShared {
-		status.Connection = &runtime.ConnectionInfo{Type: runtime.ConnectionTypeURL, URL: fmt.Sprintf("https://web-%s.%s", ref.InstanceID, d.baseDomain)}
+		Connection: d.webConnectionInfo(ref),
 	}
 	return status, nil
+}
+
+func (d *Driver) webConnectionInfo(ref runtime.InstanceRef) *runtime.ConnectionInfo {
+	switch ref.ChallengeType {
+	case runtime.TypeWebShared:
+		return &runtime.ConnectionInfo{
+			Type: runtime.ConnectionTypeURL,
+			URL:  FormatChallengeURL(d.ingressURLScheme, fmt.Sprintf("web-%s.%s", ref.InstanceID, d.baseDomain), d.ingressPublicPort),
+		}
+	case runtime.TypeWebPrivate:
+		return &runtime.ConnectionInfo{
+			Type: runtime.ConnectionTypeURL,
+			URL:  FormatChallengeURL(d.ingressURLScheme, fmt.Sprintf("inst-%s.%s", ref.InstanceID, d.baseDomain), d.ingressPublicPort),
+		}
+	default:
+		return nil
+	}
 }
 
 func (d *Driver) Restart(ctx context.Context, ref runtime.InstanceRef) error {
@@ -325,6 +452,60 @@ func (d *Driver) Restart(ctx context.Context, ref runtime.InstanceRef) error {
 
 	_, err = d.client.AppsV1().Deployments(namespace).Update(ctx, deploy, metav1.UpdateOptions{})
 	return err
+}
+
+// CleanupOrphanNamespaces は per-user Namespace (inst-<uuid>) のうち、
+// すべての安全条件を満たす孤児 Namespace のみを削除する。
+//   1. Namespace 名が inst-<uuid> 形式であること
+//   2. ラベル ctf/type が存在すること（手動作成 Namespace を保護）
+//   3. DeletionTimestamp == nil（既に削除進行中でないこと）
+//   4. CreationTimestamp から gracePeriod 以上経過していること（起動処理中との競合防止）
+//   5. activeIDs に含まれないこと（DB の未終了インスタンスを保護）
+func (d *Driver) CleanupOrphanNamespaces(ctx context.Context, activeIDs map[string]struct{}, gracePeriod time.Duration) (int, error) {
+	nsList, err := d.client.CoreV1().Namespaces().List(ctx, metav1.ListOptions{
+		LabelSelector: "ctf/type",
+	})
+	if err != nil {
+		return 0, fmt.Errorf("list managed namespaces: %w", err)
+	}
+
+	propagation := metav1.DeletePropagationBackground
+	deleteOpts := metav1.DeleteOptions{PropagationPolicy: &propagation}
+
+	var deleted int
+	var errs []error
+	for _, ns := range nsList.Items {
+		if !strings.HasPrefix(ns.Name, "inst-") {
+			continue
+		}
+		instanceID := strings.TrimPrefix(ns.Name, "inst-")
+		if _, err := uuid.Parse(instanceID); err != nil {
+			continue
+		}
+		if ns.Labels["ctf/type"] == "" {
+			continue
+		}
+		if ns.DeletionTimestamp != nil {
+			continue
+		}
+		if ns.CreationTimestamp.IsZero() || time.Since(ns.CreationTimestamp.Time) < gracePeriod {
+			continue
+		}
+		if _, active := activeIDs[instanceID]; active {
+			continue
+		}
+
+		if err := d.client.CoreV1().Namespaces().Delete(ctx, ns.Name, deleteOpts); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("delete orphan namespace %s: %w", ns.Name, err))
+			continue
+		}
+		deleted++
+	}
+
+	return deleted, errors.Join(errs...)
 }
 
 func (d *Driver) ensureNamespace(ctx context.Context) error {
@@ -378,6 +559,59 @@ func (d *Driver) reconcileDeployment(ctx context.Context, namespace, name string
 		return fmt.Errorf("parse memory quantity: %w", err)
 	}
 
+	containerSecCtx, volumes, volumeMounts := containerHardeningForType(req.ChallengeType)
+
+	podSpec := corev1.PodSpec{
+		AutomountServiceAccountToken: boolPtr(false),
+		EnableServiceLinks:           boolPtr(false),
+		SecurityContext: &corev1.PodSecurityContext{
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		},
+		Volumes: volumes,
+		Containers: []corev1.Container{{
+			Name:            "challenge",
+			Image:           req.Image,
+			Ports:           []corev1.ContainerPort{{ContainerPort: int32(req.InternalPort)}},
+			Env:             mapToEnvVars(req.EnvVars),
+			SecurityContext: containerSecCtx,
+			VolumeMounts:    volumeMounts,
+			Resources: corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU:              cpuQty,
+					corev1.ResourceMemory:           memoryQty,
+					corev1.ResourceEphemeralStorage: resource.MustParse("1Gi"),
+				},
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    cpuQty,
+					corev1.ResourceMemory: memoryQty,
+				},
+			},
+			ImagePullPolicy: corev1.PullIfNotPresent,
+		}},
+	}
+
+	runtimeClass := strings.TrimSpace(req.RuntimeClass)
+	if runtimeClass == "" {
+		runtimeClass = strings.TrimSpace(d.defaultRuntimeClass)
+	}
+	if runtimeClass != "" && runtimeClass != "none" {
+		podSpec.RuntimeClassName = &runtimeClass
+	}
+
+	if d.challengeNodePool != "" {
+		podSpec.NodeSelector = map[string]string{
+			"ctf.io/pool": d.challengeNodePool,
+		}
+		podSpec.Tolerations = []corev1.Toleration{{
+			Key:      "ctf.io/pool",
+			Operator: corev1.TolerationOpEqual,
+			Value:    d.challengeNodePool,
+			Effect:   corev1.TaintEffectNoSchedule,
+		}}
+	}
+
 	labels := map[string]string{"app": name}
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
@@ -386,30 +620,101 @@ func (d *Driver) reconcileDeployment(ctx context.Context, namespace, name string
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec: corev1.PodSpec{
-					Containers: []corev1.Container{{
-						Name:  "challenge",
-						Image: req.Image,
-						Ports: []corev1.ContainerPort{{ContainerPort: int32(req.InternalPort)}},
-						Env:   mapToEnvVars(req.EnvVars),
-						Resources: corev1.ResourceRequirements{
-							Limits: corev1.ResourceList{
-								corev1.ResourceCPU:    cpuQty,
-								corev1.ResourceMemory: memoryQty,
-							},
-							Requests: corev1.ResourceList{
-								corev1.ResourceCPU:    cpuQty,
-								corev1.ResourceMemory: memoryQty,
-							},
-						},
-						ImagePullPolicy: corev1.PullIfNotPresent,
-					}},
-				},
+				Spec:       podSpec,
 			},
 		},
 	}
 
 	return d.applyDeployment(ctx, namespace, deployment)
+}
+
+func containerHardeningForType(challengeType runtime.ChallengeType) (*corev1.SecurityContext, []corev1.Volume, []corev1.VolumeMount) {
+	switch challengeType {
+	case runtime.TypePwn:
+		tmpSizeLimit := resource.MustParse("64Mi")
+		secCtx := &corev1.SecurityContext{
+			RunAsNonRoot:             boolPtr(true),
+			RunAsUser:                int64Ptr(1000),
+			RunAsGroup:               int64Ptr(1000),
+			ReadOnlyRootFilesystem:   boolPtr(true),
+			AllowPrivilegeEscalation: boolPtr(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		}
+		volumes := []corev1.Volume{{
+			Name: "tmp",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					SizeLimit: &tmpSizeLimit,
+				},
+			},
+		}}
+		volumeMounts := []corev1.VolumeMount{{
+			Name:      "tmp",
+			MountPath: "/tmp",
+		}}
+		return secCtx, volumes, volumeMounts
+
+	case runtime.TypeWebShared, runtime.TypeWebPrivate:
+		secCtx := &corev1.SecurityContext{
+			ReadOnlyRootFilesystem:   boolPtr(false),
+			AllowPrivilegeEscalation: boolPtr(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+				Add:  []corev1.Capability{"NET_BIND_SERVICE"},
+			},
+		}
+		return secCtx, nil, nil
+
+	case runtime.TypeSSH:
+		secCtx := &corev1.SecurityContext{
+			RunAsNonRoot:             boolPtr(false),
+			ReadOnlyRootFilesystem:   boolPtr(false),
+			AllowPrivilegeEscalation: boolPtr(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+				Add:  sshCapabilities(),
+			},
+		}
+		return secCtx, nil, nil
+
+	case runtime.TypeBoot2Root:
+		secCtx := &corev1.SecurityContext{
+			RunAsNonRoot:             boolPtr(false),
+			ReadOnlyRootFilesystem:   boolPtr(false),
+			AllowPrivilegeEscalation: boolPtr(true),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+				Add:  sshCapabilities(),
+			},
+		}
+		return secCtx, nil, nil
+
+	default:
+		secCtx := &corev1.SecurityContext{
+			ReadOnlyRootFilesystem:   boolPtr(false),
+			AllowPrivilegeEscalation: boolPtr(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		}
+		return secCtx, nil, nil
+	}
+}
+
+func sshCapabilities() []corev1.Capability {
+	return []corev1.Capability{
+		"SETUID",
+		"SETGID",
+		"SYS_CHROOT",
+		"CHOWN",
+		"DAC_OVERRIDE",
+		"FOWNER",
+		"AUDIT_WRITE",
+		"KILL",
+		"NET_BIND_SERVICE",
+	}
 }
 
 func (d *Driver) applyDeployment(ctx context.Context, namespace string, deployment *appsv1.Deployment) error {
@@ -443,14 +748,20 @@ func (d *Driver) reconcileService(ctx context.Context, namespace, name string, r
 	return d.applyService(ctx, namespace, service)
 }
 
-// reconcileNodePortService は pwn 用の NodePort Service。クラスタ外から
-// req.NodePort へ直接 TCP 接続できるようにする。
+// reconcileNodePortService は pwn/ssh/boot2root 用の NodePort Service。クラスタ外から
+// req.NodePort へ直接 TCP 接続できるようにする。ExternalTrafficPolicy は設定値（既定 Local、
+// マルチノードで外部 L4 LB がない場合は Cluster）に従う。
 func (d *Driver) reconcileNodePortService(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
+	policy := d.nodePortTrafficPolicy
+	if policy == "" {
+		policy = corev1.ServiceExternalTrafficPolicyLocal
+	}
 	service := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: corev1.ServiceSpec{
-			Type:     corev1.ServiceTypeNodePort,
-			Selector: map[string]string{"app": name},
+			Type:                  corev1.ServiceTypeNodePort,
+			ExternalTrafficPolicy: policy,
+			Selector:              map[string]string{"app": name},
 			Ports: []corev1.ServicePort{{
 				Name:       "tcp",
 				Protocol:   corev1.ProtocolTCP,
@@ -508,6 +819,39 @@ func (d *Driver) reconcileNetworkPolicy(ctx context.Context, namespace, name str
 	return d.applyNetworkPolicy(ctx, namespace, networkPolicy)
 }
 
+// reconcileWebPrivateNetworkPolicy は web_private 用。Ingress は kube-system (Traefik)
+// からのみ許可し、Egress は kube-system 向け DNS (UDP/TCP 53) のみに限定する。
+func (d *Driver) reconcileWebPrivateNetworkPolicy(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
+	_ = req
+	networkPolicy := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"},
+					},
+				}},
+			}},
+			Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"},
+					},
+				}},
+				Ports: []networkingv1.NetworkPolicyPort{
+					{Protocol: protocolPtr(corev1.ProtocolUDP), Port: intstrPtr(53)},
+					{Protocol: protocolPtr(corev1.ProtocolTCP), Port: intstrPtr(53)},
+				},
+			}},
+		},
+	}
+
+	return d.applyNetworkPolicy(ctx, namespace, networkPolicy)
+}
+
 // reconcilePwnNetworkPolicy は pwn 用。NodePort で外部から直接到達するため
 // Ingress を req.InternalPort のみに絞り、Egress は DNS 解決のみ許可する。
 func (d *Driver) reconcilePwnNetworkPolicy(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
@@ -535,9 +879,8 @@ func (d *Driver) reconcilePwnNetworkPolicy(ctx context.Context, namespace, name 
 
 // reconcileSSHNetworkPolicy は ssh/boot2root 用。pwn 用と同じく Ingress を
 // req.InternalPort のみに絞るが、entrypoint が起動時に資格情報を内部API
-// (ctf-system namespace) へ通知するため、DNS に加えて ctf-system への
-// Egress も許可する。ctf-system 側の実ポートを確認できる manifest が
-// リポジトリに無いため、ポート番号では絞らず namespace 単位で許可する。
+// (ctf-system の challenge-api:8080) へ通知するため、DNS に加えて
+// challenge-api:8080 への Egress のみを許可し、DB/Registry 等への到達を遮断する。
 func (d *Driver) reconcileSSHNetworkPolicy(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
 	networkPolicy := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
@@ -560,7 +903,11 @@ func (d *Driver) reconcileSSHNetworkPolicy(ctx context.Context, namespace, name 
 					To: []networkingv1.NetworkPolicyPeer{
 						{
 							NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "ctf-system"}},
+							PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app": "challenge-api"}},
 						},
+					},
+					Ports: []networkingv1.NetworkPolicyPort{
+						{Protocol: protocolPtr(corev1.ProtocolTCP), Port: intstrPtr(8080)},
 					},
 				},
 			},
@@ -584,31 +931,39 @@ func (d *Driver) applyNetworkPolicy(ctx context.Context, namespace string, netwo
 	return err
 }
 
-func (d *Driver) applyIngressRoute(ctx context.Context, name string, req runtime.SpawnRequest) error {
-	host := fmt.Sprintf("web-%s.%s", req.ChallengeID, d.baseDomain)
+func (d *Driver) applyIngressRoute(ctx context.Context, namespace, name, host string) error {
+	entryPoint := d.ingressEntryPoint
+	if entryPoint == "" {
+		entryPoint = "web"
+	}
+
+	spec := map[string]interface{}{
+		"entryPoints": []interface{}{entryPoint},
+		"routes": []interface{}{map[string]interface{}{
+			"kind":  "Rule",
+			"match": fmt.Sprintf("Host(`%s`)", host),
+			"services": []interface{}{map[string]interface{}{
+				"name": name,
+				"port": int64(80),
+			}},
+		}},
+	}
+	if d.ingressTLSEnabled {
+		spec["tls"] = map[string]interface{}{}
+	}
+
 	obj := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "traefik.io/v1alpha1",
 		"kind":       "IngressRoute",
 		"metadata": map[string]interface{}{
 			"name":      name,
-			"namespace":  sharedNamespace,
-			"labels":     map[string]interface{}{"app": name},
+			"namespace": namespace,
+			"labels":    map[string]interface{}{"app": name},
 		},
-		"spec": map[string]interface{}{
-			"entryPoints": []interface{}{"websecure"},
-			"routes": []interface{}{map[string]interface{}{
-				"kind":  "Rule",
-				"match": fmt.Sprintf("Host(`%s`)", host),
-				"services": []interface{}{map[string]interface{}{
-					"name": name,
-					"port": int64(80),
-				}},
-			}},
-			"tls": map[string]interface{}{},
-		},
+		"spec": spec,
 	}}
 
-	resourceClient := d.dynamic.Resource(ingressRouteGVR).Namespace(sharedNamespace)
+	resourceClient := d.dynamic.Resource(ingressRouteGVR).Namespace(namespace)
 	existing, err := resourceClient.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -626,7 +981,15 @@ func challengeName(id string) string {
 	return "chall-" + id
 }
 
+func boolPtr(v bool) *bool {
+	return &v
+}
+
 func int32Ptr(v int32) *int32 {
+	return &v
+}
+
+func int64Ptr(v int64) *int64 {
 	return &v
 }
 
@@ -643,9 +1006,14 @@ func mapToEnvVars(values map[string]string) []corev1.EnvVar {
 	if len(values) == 0 {
 		return nil
 	}
-	result := make([]corev1.EnvVar, 0, len(values))
-	for key, value := range values {
-		result = append(result, corev1.EnvVar{Name: key, Value: value})
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	result := make([]corev1.EnvVar, 0, len(keys))
+	for _, key := range keys {
+		result = append(result, corev1.EnvVar{Name: key, Value: values[key]})
 	}
 	return result
 }

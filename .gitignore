@@ -68,3 +68,10 @@ tsconfig.tsbuildinfo
 # Testing / coverage
 coverage/
 .nyc_output/
+
+#docs
+myself
+
+lazygit
+.agents
+skills-lock.json

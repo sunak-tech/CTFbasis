@@ -44,7 +44,7 @@ func (q *Queries) CountInstancesByChallengeType(ctx context.Context) ([]CountIns
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CountInstancesByChallengeTypeRow
+	items := []CountInstancesByChallengeTypeRow{}
 	for rows.Next() {
 		var i CountInstancesByChallengeTypeRow
 		if err := rows.Scan(&i.ChallengeType, &i.Count); err != nil {
@@ -75,7 +75,7 @@ func (q *Queries) CountRunningInstances(ctx context.Context) (int64, error) {
 const createInstance = `-- name: CreateInstance :one
 INSERT INTO instances (challenge_id, user_id, expires_at)
 VALUES ($1, $2, NOW() + ($3 || ' seconds')::INTERVAL)
-RETURNING id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at
+RETURNING id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at
 `
 
 type CreateInstanceParams struct {
@@ -98,6 +98,7 @@ func (q *Queries) CreateInstance(ctx context.Context, arg CreateInstanceParams) 
 		&i.ConnPort,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.TerminatingAt,
 	)
 	return i, err
 }
@@ -112,7 +113,7 @@ func (q *Queries) DeleteInstancesByChallenge(ctx context.Context, challengeID uu
 }
 
 const getActiveInstanceByUserAndChallenge = `-- name: GetActiveInstanceByUserAndChallenge :one
-SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances
 WHERE user_id = $1
   AND challenge_id = $2
   AND phase NOT IN ('terminating', 'terminated')
@@ -137,12 +138,13 @@ func (q *Queries) GetActiveInstanceByUserAndChallenge(ctx context.Context, arg G
 		&i.ConnPort,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.TerminatingAt,
 	)
 	return i, err
 }
 
 const getInstance = `-- name: GetInstance :one
-SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances WHERE id = $1
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances WHERE id = $1
 `
 
 func (q *Queries) GetInstance(ctx context.Context, id uuid.UUID) (Instance, error) {
@@ -159,12 +161,13 @@ func (q *Queries) GetInstance(ctx context.Context, id uuid.UUID) (Instance, erro
 		&i.ConnPort,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.TerminatingAt,
 	)
 	return i, err
 }
 
 const listActiveInstances = `-- name: ListActiveInstances :many
-SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances
 WHERE phase NOT IN ('terminating', 'terminated')
 ORDER BY created_at DESC
 `
@@ -175,7 +178,7 @@ func (q *Queries) ListActiveInstances(ctx context.Context) ([]Instance, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -189,6 +192,7 @@ func (q *Queries) ListActiveInstances(ctx context.Context) ([]Instance, error) {
 			&i.ConnPort,
 			&i.ExpiresAt,
 			&i.CreatedAt,
+			&i.TerminatingAt,
 		); err != nil {
 			return nil, err
 		}
@@ -204,7 +208,7 @@ func (q *Queries) ListActiveInstances(ctx context.Context) ([]Instance, error) {
 }
 
 const listAllInstances = `-- name: ListAllInstances :many
-SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances ORDER BY created_at DESC
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances ORDER BY created_at DESC
 `
 
 func (q *Queries) ListAllInstances(ctx context.Context) ([]Instance, error) {
@@ -213,7 +217,7 @@ func (q *Queries) ListAllInstances(ctx context.Context) ([]Instance, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -227,6 +231,7 @@ func (q *Queries) ListAllInstances(ctx context.Context) ([]Instance, error) {
 			&i.ConnPort,
 			&i.ExpiresAt,
 			&i.CreatedAt,
+			&i.TerminatingAt,
 		); err != nil {
 			return nil, err
 		}
@@ -242,9 +247,9 @@ func (q *Queries) ListAllInstances(ctx context.Context) ([]Instance, error) {
 }
 
 const listExpiredInstances = `-- name: ListExpiredInstances :many
-SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances
-WHERE expires_at < NOW()
-  AND phase NOT IN ('terminating', 'terminated')
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances
+WHERE (expires_at < NOW() AND phase NOT IN ('terminating', 'terminated'))
+   OR (phase = 'terminating' AND terminating_at < NOW() - INTERVAL '2 minutes')
 `
 
 func (q *Queries) ListExpiredInstances(ctx context.Context) ([]Instance, error) {
@@ -253,7 +258,7 @@ func (q *Queries) ListExpiredInstances(ctx context.Context) ([]Instance, error) 
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -267,6 +272,7 @@ func (q *Queries) ListExpiredInstances(ctx context.Context) ([]Instance, error) 
 			&i.ConnPort,
 			&i.ExpiresAt,
 			&i.CreatedAt,
+			&i.TerminatingAt,
 		); err != nil {
 			return nil, err
 		}
@@ -282,7 +288,7 @@ func (q *Queries) ListExpiredInstances(ctx context.Context) ([]Instance, error) 
 }
 
 const listInstancesByChallenge = `-- name: ListInstancesByChallenge :many
-SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances WHERE challenge_id = $1 ORDER BY created_at DESC
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances WHERE challenge_id = $1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListInstancesByChallenge(ctx context.Context, challengeID uuid.UUID) ([]Instance, error) {
@@ -291,7 +297,7 @@ func (q *Queries) ListInstancesByChallenge(ctx context.Context, challengeID uuid
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -305,6 +311,7 @@ func (q *Queries) ListInstancesByChallenge(ctx context.Context, challengeID uuid
 			&i.ConnPort,
 			&i.ExpiresAt,
 			&i.CreatedAt,
+			&i.TerminatingAt,
 		); err != nil {
 			return nil, err
 		}
@@ -320,7 +327,7 @@ func (q *Queries) ListInstancesByChallenge(ctx context.Context, challengeID uuid
 }
 
 const listInstancesByUser = `-- name: ListInstancesByUser :many
-SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at FROM instances WHERE user_id = $1 ORDER BY created_at DESC
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances WHERE user_id = $1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListInstancesByUser(ctx context.Context, userID uuid.UUID) ([]Instance, error) {
@@ -329,7 +336,7 @@ func (q *Queries) ListInstancesByUser(ctx context.Context, userID uuid.UUID) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -343,6 +350,7 @@ func (q *Queries) ListInstancesByUser(ctx context.Context, userID uuid.UUID) ([]
 			&i.ConnPort,
 			&i.ExpiresAt,
 			&i.CreatedAt,
+			&i.TerminatingAt,
 		); err != nil {
 			return nil, err
 		}
@@ -361,7 +369,7 @@ const updateInstanceConnection = `-- name: UpdateInstanceConnection :one
 UPDATE instances
 SET phase = 'running', conn_type = $2, conn_url = $3, conn_host = $4, conn_port = $5
 WHERE id = $1
-RETURNING id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at
+RETURNING id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at
 `
 
 type UpdateInstanceConnectionParams struct {
@@ -392,13 +400,17 @@ func (q *Queries) UpdateInstanceConnection(ctx context.Context, arg UpdateInstan
 		&i.ConnPort,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.TerminatingAt,
 	)
 	return i, err
 }
 
 const updateInstancePhase = `-- name: UpdateInstancePhase :one
-UPDATE instances SET phase = $2 WHERE id = $1
-RETURNING id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at
+UPDATE instances
+SET phase = $2,
+    terminating_at = CASE WHEN $2::text = 'terminating' THEN NOW() ELSE terminating_at END
+WHERE id = $1
+RETURNING id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at
 `
 
 type UpdateInstancePhaseParams struct {
@@ -420,6 +432,7 @@ func (q *Queries) UpdateInstancePhase(ctx context.Context, arg UpdateInstancePha
 		&i.ConnPort,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.TerminatingAt,
 	)
 	return i, err
 }

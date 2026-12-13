@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ctfbasis-config
+  namespace: ctf-system
+data:
+  DEBUG: "false"
+  DEFAULT_RUNTIME_CLASS: "gvisor"
+  CHALLENGE_NODE_POOL: "challenge"
+  ALLOW_SELF_REGISTER: "false"
+  REGISTRY_URL: "zot.ctf-system.svc.cluster.local:5000"
+  REGISTRY_INSECURE: "false"
+  REGISTRY_CA_CERT_FILE: "/etc/ctfbasis/ca/ca.crt"
+  TCP_PORT_RANGE_START: "30000"
+  TCP_PORT_RANGE_END: "31000"
+  SSH_PORT_RANGE_START: "32000"
+  SSH_PORT_RANGE_END: "32767"
+  INGRESS_ENTRYPOINT: "web"
+  INGRESS_TLS_ENABLED: "false"
+  INGRESS_URL_SCHEME: "https"
+  INGRESS_PUBLIC_PORT: "0"
+  NODEPORT_EXTERNAL_TRAFFIC_POLICY: "Local"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: challenge-api
+  namespace: ctf-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: challenge-api
+          volumeMounts:
+            - name: zot-tls-ca
+              mountPath: /etc/ctfbasis/ca
+              readOnly: true
+      volumes:
+        - name: zot-tls-ca
+          secret:
+            secretName: zot-tls-secret
+            items:
+              - key: ca.crt
+                path: ca.crt

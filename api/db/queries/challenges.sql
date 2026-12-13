@@ -11,8 +11,8 @@ SELECT * FROM challenges ORDER BY created_at DESC;
 SELECT * FROM challenges WHERE id = $1;
 
 -- name: CreateChallenge :one
-INSERT INTO challenges (title, description, category, difficulty, author_id, type)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO challenges (title, description, category, difficulty, author_id, type, runtime_class)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
 -- name: UpdateChallengeArtifact :one
@@ -23,7 +23,7 @@ RETURNING *;
 
 -- name: UpdateChallengeMetadata :one
 UPDATE challenges
-SET title = $2, resource_cpu = $3, resource_memory = $4, ttl_seconds = $5, updated_at = NOW()
+SET title = $2, resource_cpu = $3, resource_memory = $4, ttl_seconds = $5, runtime_class = $6, updated_at = NOW()
 WHERE id = $1
 RETURNING *;
 

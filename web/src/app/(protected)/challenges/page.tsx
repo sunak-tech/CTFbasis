@@ -10,8 +10,8 @@ export default function ChallengesPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    apiFetch<ApiChallenge[]>("/api/challenges")
-      .then((raw) => setChallenges(raw.map(toChallenge)))
+    apiFetch<ApiChallenge[] | null>("/api/challenges")
+      .then((raw) => setChallenges((raw ?? []).map(toChallenge)))
       .catch((err) => setError(err instanceof ApiError ? err.message : "取得に失敗しました"));
   }, []);
 

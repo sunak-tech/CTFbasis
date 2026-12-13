@@ -1,0 +1,159 @@
+# Zot OCI Registry Helm values (TLS + api-pusher/node-puller RBAC, pinned to Tier 2 System Worker)
+# Prerequisites (created out-of-band, never committed to Git):
+#   - Secret `zot-tls-secret` in `ctf-system` (issued by cert-manager via internal-ca.yaml)
+#   - Secret `zot-htpasswd` in `ctf-system` containing bcrypt htpasswd entries for `api-pusher` and `node-puller`
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/project-zot/zot-linux-amd64
+  tag: "v2.1.2"
+  pullPolicy: IfNotPresent
+
+nodeSelector:
+  ctf.io/pool: system
+
+tolerations:
+  - key: "ctf.io/pool"
+    operator: "Equal"
+    value: "system"
+    effect: "NoSchedule"
+
+service:
+  type: ClusterIP
+  port: 5000
+  # Expose on Tier 2 System Worker internal IP so Challenge Worker containerd can pull
+  # directly without colliding with NodePort 30000-32767. Update IP to match environment.
+  externalIPs:
+    - 10.10.20.20
+
+persistence: true
+pvc:
+  create: true
+  name: zot-storage
+  accessMode: ReadWriteOnce
+  storage: 40Gi
+  storageClassName: local-path
+
+mountConfig: true
+configFiles:
+  config.json: |-
+    {
+      "distSpecVersion": "1.1.0",
+      "storage": {
+        "rootDirectory": "/var/lib/registry",
+        "dedupe": true,
+        "gc": true,
+        "gcDelay": "24h",
+        "gcInterval": "6h"
+      },
+      "http": {
+        "address": "0.0.0.0",
+        "port": "5000",
+        "tls": {
+          "cert": "/etc/zot/tls/tls.crt",
+          "key": "/etc/zot/tls/tls.key"
+        },
+        "auth": {
+          "htpasswd": {
+            "path": "/etc/zot/auth/htpasswd"
+          },
+          "failDelay": 3
+        },
+        "accessControl": {
+          "repositories": {
+            "challenges/**": {
+              "policies": [
+                {
+                  "users": ["api-pusher"],
+                  "actions": ["read", "create", "update", "delete"]
+                },
+                {
+                  "users": ["node-puller"],
+                  "actions": ["read"]
+                }
+              ],
+              "defaultPolicy": [],
+              "anonymousPolicy": []
+            },
+            "**": {
+              "defaultPolicy": [],
+              "anonymousPolicy": []
+            }
+          },
+          "adminPolicy": {
+            "users": ["api-pusher"],
+            "actions": ["read", "create", "update", "delete"]
+          }
+        }
+      },
+      "log": {
+        "level": "info",
+        "output": "/dev/stdout"
+      },
+      "extensions": {
+        "search": { "enable": false },
+        "ui": { "enable": false },
+        "metrics": {
+          "enable": true,
+          "prometheus": { "path": "/metrics" }
+        }
+      }
+    }
+
+extraVolumes:
+  - name: zot-tls
+    secret:
+      secretName: zot-tls-secret
+  - name: zot-htpasswd
+    secret:
+      secretName: zot-htpasswd
+
+extraVolumeMounts:
+  - name: zot-tls
+    mountPath: /etc/zot/tls
+    readOnly: true
+  - name: zot-htpasswd
+    mountPath: /etc/zot/auth
+    readOnly: true
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "128Mi"
+  limits:
+    cpu: "500m"
+    memory: "512Mi"
+
+# Override Zot Helm chart default plain-HTTP /v2/ probes, which fail against TLS + htpasswd.
+startupProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  failureThreshold: 12
+
+livenessProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 10
+  periodSeconds: 20
+
+readinessProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 5
+  periodSeconds: 10

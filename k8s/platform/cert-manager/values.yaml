@@ -1,0 +1,40 @@
+# cert-manager Helm values (pinned to Tier 2 System Worker)
+
+crds:
+  enabled: true
+
+nodeSelector:
+  ctf.io/pool: system
+
+tolerations:
+  - key: "ctf.io/pool"
+    operator: "Equal"
+    value: "system"
+    effect: "NoSchedule"
+
+webhook:
+  nodeSelector:
+    ctf.io/pool: system
+  tolerations:
+    - key: "ctf.io/pool"
+      operator: "Equal"
+      value: "system"
+      effect: "NoSchedule"
+
+cainjector:
+  nodeSelector:
+    ctf.io/pool: system
+  tolerations:
+    - key: "ctf.io/pool"
+      operator: "Equal"
+      value: "system"
+      effect: "NoSchedule"
+
+startupapicheck:
+  nodeSelector:
+    ctf.io/pool: system
+  tolerations:
+    - key: "ctf.io/pool"
+      operator: "Equal"
+      value: "system"
+      effect: "NoSchedule"

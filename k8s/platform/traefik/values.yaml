@@ -1,0 +1,54 @@
+# Traefik v3 Helm values (pinned to Tier 2 System Worker)
+# Pwn (TCP 30000-31000) and SSH/Boot2Root (TCP 32000-32767) challenges use direct
+# NodePort Services on Challenge Workers, so NO 30000/32000 entryPoints are defined here.
+
+deployment:
+  replicas: 1
+
+nodeSelector:
+  ctf.io/pool: system
+
+tolerations:
+  - key: "ctf.io/pool"
+    operator: "Equal"
+    value: "system"
+    effect: "NoSchedule"
+
+# External HTTP/HTTPS enters via cloudflared on System Worker; keep Service ClusterIP
+service:
+  type: ClusterIP
+
+ports:
+  web:
+    port: 8000
+    exposedPort: 80
+    expose:
+      default: true
+    protocol: TCP
+  websecure:
+    port: 8443
+    exposedPort: 443
+    expose:
+      default: true
+    protocol: TCP
+
+providers:
+  kubernetesCRD:
+    enabled: true
+    allowCrossNamespace: false
+  kubernetesIngress:
+    enabled: true
+
+logs:
+  general:
+    level: INFO
+  access:
+    enabled: true
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "128Mi"
+  limits:
+    cpu: "500m"
+    memory: "256Mi"

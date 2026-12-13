@@ -21,7 +21,6 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	// --- Runtime Driver 初期化 ---
 	driver, err := k8sdriver.New(cfg)
 	if err != nil {
-		// TODO: Docker driver フォールバックをここに追加する
 		// k8s に繋がらない環境でも起動できるよう nil のまま続行
 		slog.Warn("k8s runtime driver unavailable, SpawnInstance will return 503", "err", err)
 		driver = nil
@@ -75,15 +74,16 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 
 	// challenges
 	challenges := protected.Group("/challenges")
+	requireAuthor := appmiddleware.RequireRoles("author", "admin")
 	challenges.GET("", h.ListChallenges)
-	challenges.POST("", h.CreateChallenge)
+	challenges.POST("", h.CreateChallenge, requireAuthor)
 	challenges.GET("/:id", h.GetChallenge)
-	challenges.PATCH("/:id", h.UpdateChallenge)
-	challenges.DELETE("/:id", h.DeleteChallenge)
-	challenges.POST("/:id/publish", h.PublishChallenge)
-	challenges.POST("/:id/unpublish", h.UnpublishChallenge)
-	challenges.POST("/:id/artifact", h.UploadChallengeArtifact)
-	challenges.POST("/:id/instances", h.SpawnInstance) // TODO: SpawnInstance を実装する
+	challenges.PATCH("/:id", h.UpdateChallenge, requireAuthor)
+	challenges.DELETE("/:id", h.DeleteChallenge, requireAuthor)
+	challenges.POST("/:id/publish", h.PublishChallenge, requireAuthor)
+	challenges.POST("/:id/unpublish", h.UnpublishChallenge, requireAuthor)
+	challenges.POST("/:id/artifact", h.UploadChallengeArtifact, requireAuthor)
+	challenges.POST("/:id/instances", h.SpawnInstance)
 
 	// instances
 	// TODO: GetInstance / RestartInstance / DestroyInstance を実装する
@@ -101,10 +101,10 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	admin.GET("/stats", h.AdminStats)
 	admin.PATCH("/users/:id/role", h.UpdateUserRoleAdmin)
 
-	// 内部API（InternalToken で保護）
-	internal := e.Group("/internal", appmiddleware.InternalToken(cfg.InternalAPIToken))
+	// 内部API（インスタンス固有 HMAC トークンで保護）
+	internal := e.Group("/internal")
 	internalInstances := internal.Group("/instances")
-	internalInstances.POST("/:id/credentials", h.RegisterInstanceCredentials)
+	internalInstances.POST("/:id/credentials", h.RegisterInstanceCredentials, appmiddleware.InstanceInternalToken(cfg.InternalAPIToken))
 
 	return e, is
 }

@@ -69,6 +69,10 @@ func (h *Handler) Login(c echo.Context) error {
 // トークンペアを返す（自動ログイン）。author への昇格は admin が
 // PATCH /api/admin/users/:id/role で行う（UpdateUserRoleAdmin 参照）。
 func (h *Handler) Register(c echo.Context) error {
+	if !h.Cfg.AllowSelfRegister {
+		return echo.NewHTTPError(http.StatusForbidden, "self registration is disabled")
+	}
+
 	var req registerRequest
 	if err := c.Bind(&req); err != nil {
 		return echo.ErrBadRequest
@@ -203,6 +207,9 @@ func (h *Handler) Refresh(c echo.Context) error {
 
 	claims, err := auth.ParseClaims(req.RefreshToken, h.Cfg.JWTSecret)
 	if err != nil {
+		return echo.ErrUnauthorized
+	}
+	if claims.TokenType != auth.TokenTypeRefresh {
 		return echo.ErrUnauthorized
 	}
 

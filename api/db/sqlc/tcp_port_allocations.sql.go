@@ -50,7 +50,7 @@ func (q *Queries) ListAllocatedPorts(ctx context.Context) ([]int32, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []int32
+	items := []int32{}
 	for rows.Next() {
 		var port int32
 		if err := rows.Scan(&port); err != nil {

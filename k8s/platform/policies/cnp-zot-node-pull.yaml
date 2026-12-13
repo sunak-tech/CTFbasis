@@ -1,0 +1,30 @@
+# CiliumNetworkPolicy for Zot OCI Registry (CRIT-01)
+# Allows TCP/5000 ingress from Kubernetes nodes (host / remote-node) so Tier 3 Challenge Worker
+# containerd can pull challenge images via externalIPs, and from challenge-api in ctf-system for
+# artifact push, while keeping all Challenge Pods (ctf-shared, inst-*) blocked.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: zot-node-pull-ingress
+  namespace: ctf-system
+spec:
+  description: "Allow Zot OCI registry TCP/5000 ingress from Kubernetes nodes (containerd pulls) and challenge-api only"
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: zot
+  ingress:
+    - fromEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "5000"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: ctf-system
+            app: challenge-api
+      toPorts:
+        - ports:
+            - port: "5000"
+              protocol: TCP
