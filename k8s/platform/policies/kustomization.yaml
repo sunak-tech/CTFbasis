@@ -4,4 +4,5 @@ kind: Kustomization
 resources:
   - runtimeclass.yaml
   - ccnp-challenge-isolation.yaml
+  - cnp-zot-node-pull.yaml
   - validating-admission-policy.yaml

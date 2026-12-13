@@ -15,6 +15,11 @@ data:
   TCP_PORT_RANGE_END: "31000"
   SSH_PORT_RANGE_START: "32000"
   SSH_PORT_RANGE_END: "32767"
+  INGRESS_ENTRYPOINT: "web"
+  INGRESS_TLS_ENABLED: "false"
+  INGRESS_URL_SCHEME: "https"
+  INGRESS_PUBLIC_PORT: "0"
+  NODEPORT_EXTERNAL_TRAFFIC_POLICY: "Local"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -33,4 +38,7 @@ spec:
       volumes:
         - name: zot-tls-ca
           secret:
-            secretName: zot-tls-ca
+            secretName: zot-tls-secret
+            items:
+              - key: ca.crt
+                path: ca.crt

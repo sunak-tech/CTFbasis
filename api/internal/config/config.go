@@ -15,6 +15,12 @@ type Config struct {
 	BaseDomain  string
 	ConnectHost string
 
+	IngressEntryPoint             string
+	IngressTLSEnabled             bool
+	IngressURLScheme              string
+	IngressPublicPort             int
+	NodePortExternalTrafficPolicy string
+
 	PostgresHost     string
 	PostgresPort     int
 	PostgresDB       string
@@ -68,6 +74,12 @@ func Load() (*Config, error) {
 		BaseDomain:  getEnv("BASE_DOMAIN", "challs.example.com"),
 		ConnectHost: getEnv("CONNECT_HOST", ""),
 
+		IngressEntryPoint:             getEnv("INGRESS_ENTRYPOINT", "web"),
+		IngressTLSEnabled:             getEnvBool("INGRESS_TLS_ENABLED", false),
+		IngressURLScheme:              strings.ToLower(getEnv("INGRESS_URL_SCHEME", "https")),
+		IngressPublicPort:             getEnvInt("INGRESS_PUBLIC_PORT", 0),
+		NodePortExternalTrafficPolicy: getEnv("NODEPORT_EXTERNAL_TRAFFIC_POLICY", "Local"),
+
 		PostgresHost:     getEnv("POSTGRES_HOST", "localhost"),
 		PostgresPort:     getEnvInt("POSTGRES_PORT", 5432),
 		PostgresDB:       getEnv("POSTGRES_DB", "ctfbasis"),
@@ -118,17 +130,39 @@ func Load() (*Config, error) {
 		cfg.ConnectHost = cfg.BaseDomain
 	}
 
-	 if !cfg.Debug {
-        if cfg.JWTSecret == "changeme" {
-            return nil, fmt.Errorf("JWT_SECRET must be changed from default in production (set DEBUG=true to bypass)")
-        }
-        if cfg.InternalAPIToken == "changeme" {
-            return nil, fmt.Errorf("INTERNAL_API_TOKEN must be changed from default in production")
-        }
-    }
+	switch {
+	case strings.EqualFold(cfg.NodePortExternalTrafficPolicy, "Local"):
+		cfg.NodePortExternalTrafficPolicy = "Local"
+	case strings.EqualFold(cfg.NodePortExternalTrafficPolicy, "Cluster"):
+		cfg.NodePortExternalTrafficPolicy = "Cluster"
+	default:
+		return nil, fmt.Errorf("NODEPORT_EXTERNAL_TRAFFIC_POLICY must be Local or Cluster, got %q", cfg.NodePortExternalTrafficPolicy)
+	}
 
+	if !cfg.Debug {
+		if err := validateProductionSecret("JWT_SECRET", cfg.JWTSecret); err != nil {
+			return nil, err
+		}
+		if err := validateProductionSecret("INTERNAL_API_TOKEN", cfg.InternalAPIToken); err != nil {
+			return nil, err
+		}
+	}
 
 	return cfg, nil
+}
+
+func validateProductionSecret(name, value string) error {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return fmt.Errorf("%s must not be empty in production (set DEBUG=true to bypass)", name)
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "changeme") {
+		return fmt.Errorf("%s must not use a placeholder value in production (set DEBUG=true to bypass)", name)
+	}
+	if len(trimmed) < 32 {
+		return fmt.Errorf("%s must be at least 32 bytes in production (got %d; set DEBUG=true to bypass)", name, len(trimmed))
+	}
+	return nil
 }
 
 func getEnv(key, defaultValue string) string {

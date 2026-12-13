@@ -6,7 +6,7 @@
 - **関連ドキュメント**:
   - 実装計画書: [secure-infra-implementation-plan.md](secure-infra-implementation-plan.md)
   - 現状調査・セキュリティ監査レポート: [history/status-and-security-audit.md](history/status-and-security-audit.md)
-  - 運用規約・リポジトリガイド: [AGENTS.md](../AGENTS.md)
+  - リポジトリ横断 整合性・リスク監査レポート: [repo-consistency-audit-2026-12-11.md](repo-consistency-audit-2026-12-11.md)
 
 ---
 
@@ -397,8 +397,10 @@ Web 問題の XSS や同一サイト Cookie 汚染によって運営ポータル
 
 #### Cloudflare Tunnel (`cloudflared`) Ingress ルール例（`k3s-sys-01` 配置）
 
+`cloudflared` Deployment（`k8s/apps/overlays/prod-proxmox/cloudflared.yaml`）は Secret `cloudflared-token` のキー `TUNNEL_TOKEN` を参照して Cloudflare Zero Trust へ接続する。Cloudflare ダッシュボード側（リモート管理 Tunnel）の公開ホスト名ルールは以下のとおり Traefik の `web` エントリポイント（HTTP `:80`）へ転送する：
+
 ```yaml
-# k8s/apps/overlays/prod-proxmox/cloudflared-config.yaml
+# Cloudflare Tunnel リモート管理 Ingress ルール例（Deployment: k8s/apps/overlays/prod-proxmox/cloudflared.yaml）
 ingress:
   - hostname: portal.example.org
     service: http://traefik.kube-system.svc.cluster.local:80
@@ -410,7 +412,7 @@ ingress:
 ```
 
 > [!NOTE]
-> `cloudflared` が Traefik の HTTP エントリポイント (`:80` / `web`) へ転送する構成の場合、Traefik の `IngressRoute` は `web` エントリポイント（または Cloudflare Edge TLS 終端 + 内部 HTTP/HTTPS）と整合させること。また `cloudflared` Pod 自体に `nodeSelector: {ctf.io/pool: system}` と `tolerations` を付与し、Challenge Worker へ絶対にスケジュールされないようにする（Cloudflare Tunnel 認証鍵の漏洩防止）。
+> `cloudflared` は Cloudflare Edge で外部 HTTPS を終端し、クラスタ内部では Traefik の HTTP エントリポイント（`web` / `:80`）へ転送する。これに合わせて `prod-proxmox` の `IngressRoute` は `entryPoints: ["web"]`（`tls: {}` なし、`portal.example.org` では `PathPrefix('/api')` を `priority: 20` で `challenge-api:8080` へもルーティング）とし、`challenge-api` には `INGRESS_ENTRYPOINT=web`・`INGRESS_TLS_ENABLED=false`・`INGRESS_URL_SCHEME=https` を設定する。また `cloudflared` Pod 自体に `nodeSelector: {ctf.io/pool: system}` と `tolerations` を付与し、Challenge Worker へ絶対にスケジュールされないようにする（`cloudflared-token` の漏洩防止）。
 
 ---
 
@@ -739,6 +741,26 @@ extraVolumeMounts:
     mountPath: /etc/zot/auth
     readOnly: true
 
+# TLS + htpasswd (anonymousPolicy: []) 有効時はチャート既定の HTTP /v2/ Probe が 400/401 となるため TCP :5000 Probe を明示
+startupProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  failureThreshold: 12
+
+livenessProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 15
+  periodSeconds: 20
+
+readinessProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 5
+  periodSeconds: 10
+
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 1000
@@ -760,9 +782,15 @@ resources:
     memory: "512Mi"
 ```
 
+> [!IMPORTANT]
+> **Zot ヘルスチェック（`CRIT-02`）**: `project-zot/zot` Helm チャートの既定 `httpGet` Probe（平文 HTTP `/v2/`）は、TLS + `htpasswd`（`anonymousPolicy: []`）構成と衝突して `CrashLoopBackOff` を引き起こす。必ず上記のように `startupProbe` / `livenessProbe` / `readinessProbe` を `tcpSocket: { port: 5000 }` で上書きすること。
+
 ### 4.3 Challenge Worker `/etc/rancher/k3s/registries.yaml` 設定
 
 Challenge Worker（`k3s-chall-01` / `k3s-chall-02`）上の `containerd` はホスト OS 側で稼働しているため、Pod 内 DNS 名 `zot.ctf-system.svc.cluster.local` をそのまま解決できない。そこで `registries.yaml` の `mirrors` 機能を使い、`zot.ctf-system.svc.cluster.local:5000` への Pull 要求を **System Worker の内部 IP (`https://10.10.20.20:5000`)** へ透過的に転送し、内部 Root CA で TLS 検証しつつ `node-puller` で Basic 認証を行う。
+
+> [!IMPORTANT]
+> **Cilium eBPF 環境でのノード Pull 許可（`CRIT-01`）**: `k8s/apps/base/networkpolicy.yaml` の標準 `NetworkPolicy` は Zot `:5000` への Pod 間 Ingress を `app: challenge-api` のみに制限しているため、`kubeProxyReplacement: true` の Cilium 環境では Challenge Worker ノードからの `externalIPs: [10.10.20.20]:5000` 接続がドロップされる。標準 `NetworkPolicy` で `0.0.0.0/0` を開くのではなく、**`k8s/platform/policies/cnp-zot-node-pull.yaml`**（`CiliumNetworkPolicy`）を適用し、`fromEntities: [host, remote-node]` と `ctf-system` の `app: challenge-api` からの TCP `:5000` のみを許可することで、チャレンジ Pod からの遮断を維持しつつノード `containerd` の Pull を通す。
 
 1. まず内部 Root CA 証明書を各 Challenge Worker へ配布（パーミッション `0644`）:
 
@@ -810,26 +838,39 @@ sudo systemctl restart k3s-agent
 
 ### 4.4 `challenge-api` 側（`go-containerregistry`）の TLS 認証設定
 
-`challenge-api` Deployment には `ctf-internal-root-ca-secret`（または `zot-tls-secret` の `ca.crt`）を ConfigMap / Secret として `/etc/ctfbasis/certs/ca.crt` にマウントし、以下の環境変数を設定する：
+`challenge-api` Deployment には `cert-manager` が発行した `zot-tls-secret` から **`items: [{ key: ca.crt, path: ca.crt }]`** のみを `/etc/ctfbasis/ca/ca.crt` にマウントし（`tls.key` は絶対に露出させない）、認証情報は統合 Secret **`ctfbasis-secrets`** から注入する（実マニフェスト: `k8s/apps/base/challenge-api.yaml` および `k8s/apps/overlays/prod-proxmox/patch-prod-env.yaml`）：
 
 ```yaml
 env:
   - name: REGISTRY_URL
     value: "zot.ctf-system.svc.cluster.local:5000"
   - name: REGISTRY_CA_CERT_FILE
-    value: "/etc/ctfbasis/certs/ca.crt"
+    value: "/etc/ctfbasis/ca/ca.crt"
   - name: REGISTRY_INSECURE
     value: "false"
   - name: REGISTRY_PUSH_USERNAME
     valueFrom:
       secretKeyRef:
-        name: ctfbasis-registry-push
-        key: username      # api-pusher
+        name: ctfbasis-secrets
+        key: REGISTRY_PUSH_USERNAME      # api-pusher
+        optional: true
   - name: REGISTRY_PUSH_PASSWORD
     valueFrom:
       secretKeyRef:
-        name: ctfbasis-registry-push
-        key: password
+        name: ctfbasis-secrets
+        key: REGISTRY_PUSH_PASSWORD
+        optional: true
+volumeMounts:
+  - name: zot-tls-ca
+    mountPath: /etc/ctfbasis/ca
+    readOnly: true
+volumes:
+  - name: zot-tls-ca
+    secret:
+      secretName: zot-tls-secret
+      items:
+        - key: ca.crt
+          path: ca.crt
 ```
 
 これにより、`challenge-api` が tar をアップロードすると `zot.ctf-system.svc.cluster.local:5000/challenges/<challengeID>:<shortComposeHash>` へ HTTPS Push され、返却された **`zot.ctf-system.svc.cluster.local:5000/challenges/<challengeID>@sha256:<digest>`** が DB に保存される。
@@ -1413,6 +1454,7 @@ k8s/
 │   │   ├── kustomization.yaml             # ポリシー群の Kustomize エントリ
 │   │   ├── runtimeclass.yaml              # gvisor / runc / kata RuntimeClass
 │   │   ├── ccnp-challenge-isolation.yaml  # CiliumClusterwideNetworkPolicy
+│   │   ├── cnp-zot-node-pull.yaml         # CiliumNetworkPolicy (ノード containerd → Zot :5000 Pull 許可)
 │   │   └── validating-admission-policy.yaml # ValidatingAdmissionPolicy + Binding
 │   ├── tetragon/
 │   │   ├── values.yaml                    # Tetragon eBPF エージェント
@@ -1685,7 +1727,7 @@ spec:
    ```
 4. **内部 CA 証明書の配布と Challenge Worker `registries.yaml` 構成**:
    - §4.3 の手順で `/etc/rancher/k3s/certs/ctf-internal-ca.crt` と `/etc/rancher/k3s/registries.yaml` (`chmod 600`) を全 Challenge Worker に配置し、`sudo systemctl restart k3s-agent` を実行する。
-   - 同様に `ctf-system` Namespace へ `challenge-api` マウント用の CA 証明書 Secret/ConfigMap（`ctf-internal-ca-cert`）を作成する。
+   - `challenge-api` 側は Step 2 で発行済みの `zot-tls-secret` から `items: [{ key: ca.crt, path: ca.crt }]` のみを `/etc/ctfbasis/ca/ca.crt` にマウントする設計（`prod-proxmox/patch-prod-env.yaml`）のため、別途 CA 専用 Secret を作成する必要はない（`tls.key` はマウントされない）。
 
 #### Phase 3 検証チェックリスト
 - [ ] `k3s-chall-01` から CA 証明書指定で `curl --cacert /etc/rancher/k3s/certs/ctf-internal-ca.crt -u node-puller:<PASS> https://10.10.20.20:5000/v2/` が `200 OK` を返す。
@@ -1714,12 +1756,11 @@ spec:
 2. **containerd テンプレート設定 & 再起動**:
    - §5.1 の `/etc/containerd/runsc.toml` と `/var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl` を配置し、`sudo systemctl restart k3s-agent` を実行する。
    - **Proxmox Firewall 締め直し**: パッケージ取得完了後、`k3s-chall-*` の一時的な `OUT ACCEPT TCP 443` ルールを **無効化** する。
-3. **`RuntimeClass` / `CiliumClusterwideNetworkPolicy` / `ValidatingAdmissionPolicy` 適用**:
+3. **`RuntimeClass` / `CiliumClusterwideNetworkPolicy` / Zot `CiliumNetworkPolicy` / `ValidatingAdmissionPolicy` 適用**:
    ```bash
-   kubectl apply -f k8s/platform/policies/runtimeclass.yaml
-   kubectl apply -f k8s/platform/policies/ccnp-challenge-isolation.yaml
-   kubectl apply -f k8s/platform/policies/validating-admission-policy.yaml
+   kubectl apply -k k8s/platform/policies
    ```
+   （`runtimeclass.yaml`, `ccnp-challenge-isolation.yaml`, `cnp-zot-node-pull.yaml`, `validating-admission-policy.yaml` が一括適用される）
 
 #### Phase 4 検証チェックリスト
 - [ ] `gvisor` RuntimeClass 指定のテスト Pod を `ctf-shared` で起動し、`kubectl -n ctf-shared exec <pod> -- dmesg` で **`Starting gVisor...`** が出力され、`uname -r` がホストカーネルと異なる（gVisor 仮想カーネル）ことを確認。
@@ -1735,7 +1776,9 @@ spec:
 1. **Traefik v3 デプロイ（System Worker 固定）**:
    - `k8s/platform/traefik/values.yaml` で `ctf.io/pool=system` 配置と不要な `30000`/`32000` エントリポイント無効化を確認して Helm インストール。
 2. **本番 Secret の作成（Git 管理外・手動または外部 Secret 管理）**:
-   - `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD`、`JWT_SECRET`（64 文字以上ランダム）、`INTERNAL_API_TOKEN`（64 文字以上ランダム）、`CTFD_SSO_SECRET`、`REGISTRY_PUSH_USERNAME` / `REGISTRY_PUSH_PASSWORD`、`CLOUDFLARE_TUNNEL_TOKEN` を `ctf-system` Namespace の Secret として登録する。
+   - `ctf-system` Namespace に以下の 2 つの Secret を登録する：
+     - **`ctfbasis-secrets`**（8 キー）: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`（32 バイト以上・64 文字以上ランダム推奨）, `INTERNAL_API_TOKEN`（32 バイト以上・64 文字以上ランダム推奨）, `REGISTRY_PUSH_USERNAME` (`api-pusher`), `REGISTRY_PUSH_PASSWORD`, `CTFD_SSO_SECRET`
+     - **`cloudflared-token`**（1 キー）: `TUNNEL_TOKEN`（Cloudflare Zero Trust Tunnel トークン）
 3. **CTFbasis アプリケーション本体 & NetworkPolicy デプロイ**:
    ```bash
    kubectl apply -k k8s/apps/overlays/prod-proxmox
@@ -1843,7 +1886,7 @@ ALLOW_SELF_REGISTER=true            # 開発・テスト時の /api/auth/registe
 | 環境変数 | デフォルト値 (`config.go`) | 本番 Proxmox (`prod-proxmox`) 推奨値 | ローカル (`dev-k3d`) 推奨値 | 説明 |
 |---|---|---|---|---|
 | `REGISTRY_URL` | `registry.ctf-system.svc.cluster.local:5000` | `zot.ctf-system.svc.cluster.local:5000` | `localhost:5000` または `registry.ctf-system.svc.cluster.local:5000` | OCI Registry 接続先。DB には `<REGISTRY_URL>/challenges/<challengeID>@sha256:<digest>` を保存 |
-| `REGISTRY_CA_CERT_FILE` | `""` | `/etc/ctfbasis/certs/ca.crt` | `""` | `cert-manager` 内部 Root CA 証明書 PEM パス（TLS 検証用） |
+| `REGISTRY_CA_CERT_FILE` | `""` | `/etc/ctfbasis/ca/ca.crt` | `""` | `zot-tls-secret` (`items: [ca.crt]`) をマウントした内部 Root CA 証明書 PEM パス（TLS 検証用） |
 | `REGISTRY_PUSH_USERNAME` | `""` | `api-pusher` | `""` | Zot Push 用 Basic 認証ユーザー名（Secret から注入） |
 | `REGISTRY_PUSH_PASSWORD` | `""` | `<STRONG_API_PUSHER_PASSWORD>` | `""` | Zot Push 用 Basic 認証パスワード（Secret から注入） |
 | `REGISTRY_INSECURE` | `false` | **`false`** | `true` | `true` の場合のみ HTTP レジストリ接続を許可 |
@@ -1855,5 +1898,10 @@ ALLOW_SELF_REGISTER=true            # 開発・テスト時の /api/auth/registe
 | `CONNECT_HOST` | (`BASE_DOMAIN` にフォールバック) | `play.challs-xxx.com` (DNS Only) | `127.0.0.1` | Pwn (`nc`) / SSH の直接 TCP 接続先ホスト名・IP |
 | `INTERNAL_API_TOKEN` | `changeme`（※`DEBUG=false` 時起動拒否） | `<64+文字ランダム秘密鍵>` | `dev-internal-token` | SSH / Boot2Root 向けインスタンス別 HMAC-SHA256 (`ctfbasis-instance-v1:<instanceID>`) 派生用マスター鍵 |
 | `INTERNAL_API_BASE_URL` | `http://challenge-api.ctf-system.svc.cluster.local:8080` | `http://challenge-api.ctf-system.svc.cluster.local:8080` | `http://challenge-api.ctf-system.svc.cluster.local:8080` | SSH / Boot2Root コンテナからの資格情報コールバック先 URL |
-| `TCP_PORT_RANGE_START` / `END` | `30000` / `31000` | `30000` / `31000` | `30000` / `31000` | Pwn インスタンス用動的 NodePort 範囲 |
-| `SSH_PORT_RANGE_START` / `END` | `32000` / `32767` | `32000` / `32767` | `32000` / `32767` | SSH / Boot2Root インスタンス用動的 NodePort 範囲 |
+| `TCP_PORT_RANGE_START` / `END` | `30000` / `31000` | `30000` / `31000` | `30000` / `30009` | Pwn インスタンス用動的 NodePort 範囲 |
+| `SSH_PORT_RANGE_START` / `END` | `32000` / `32767` | `32000` / `32767` | `32000` / `32009` | SSH / Boot2Root インスタンス用動的 NodePort 範囲 |
+| `INGRESS_ENTRYPOINT` | `web` | **`web`** | `web` | Traefik `IngressRoute` の `entryPoints` 名（`cloudflared` → Traefik `:80` 転送と整合） |
+| `INGRESS_TLS_ENABLED` | `false` | **`false`** | `false` | `IngressRoute` に `tls: {}` を付与するか（Cloudflare Edge TLS 終端時は `false`） |
+| `INGRESS_URL_SCHEME` | `https` | **`https`** | `http` | API がクライアントへ返す Web チャレンジ URL のスキーム |
+| `INGRESS_PUBLIC_PORT` | `0`（省略） | `0`（省略） | `8080` | 非標準ポート公開時（`dev-k3d` `:8080` 等）に Web チャレンジ URL へ付与するポート番号 |
+| `NODEPORT_EXTERNAL_TRAFFIC_POLICY` | `Local` | **`Local`**（複数 Worker かつ LB なし時は `Cluster`） | `Local` | `pwn`/`ssh`/`boot2root` の NodePort Service `externalTrafficPolicy` |

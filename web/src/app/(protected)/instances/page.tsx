@@ -30,7 +30,18 @@ export default function InstancesPage() {
         }
       }
     }
-    setInstances(results);
+    setInstances((prev) => {
+      const prevById = new Map(prev.map((inst) => [inst.id, inst]));
+      return results.map((inst) => {
+        const existing = prevById.get(inst.id);
+        if (!existing) return inst;
+        return {
+          ...inst,
+          sshUsername: inst.sshUsername ?? existing.sshUsername,
+          sshPassword: inst.sshPassword ?? existing.sshPassword,
+        };
+      });
+    });
     setLoading(false);
   }
 
@@ -54,9 +65,18 @@ export default function InstancesPage() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
-      <h1 className="text-2xl font-semibold">My Instances</h1>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-2xl font-semibold">My Instances</h1>
+        <button
+          onClick={reload}
+          disabled={loading}
+          className="rounded border border-black/15 px-3 py-1.5 text-sm hover:bg-black/5 disabled:opacity-50 dark:border-white/20 dark:hover:bg-white/10"
+        >
+          {loading ? "更新中..." : "状態を更新"}
+        </button>
+      </div>
       <p className="text-sm text-black/60 dark:text-white/60">
-        このブラウザで起動したインスタンスのみ表示されます。パスワードは初回（インスタンス起動直後の画面）でのみ表示されます。
+        このブラウザで起動したインスタンスのみ表示されます。SSH パスワードはコンテナ起動後に初めて取得したタイミングで一度だけ表示されます。まだ表示されない場合は「状態を更新」を押してください。
       </p>
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}

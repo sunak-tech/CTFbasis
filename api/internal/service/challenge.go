@@ -226,8 +226,22 @@ func (s *ChallengeService) DeleteChallenge(ctx context.Context, challengeID stri
 	if err != nil {
 		return fmt.Errorf("parse challenge id: %w", err)
 	}
-	if _, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role); err != nil {
+	challenge, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role)
+	if err != nil {
 		return err
+	}
+
+	if challenge.Type == string(runtime.TypeWebShared) {
+		if s.driver == nil {
+			return ErrRuntimeUnavailable
+		}
+		if err := s.driver.Destroy(ctx, runtime.InstanceRef{
+			InstanceID:    challenge.ID.String(),
+			ChallengeID:   challenge.ID.String(),
+			ChallengeType: runtime.TypeWebShared,
+		}); err != nil {
+			return fmt.Errorf("%w: web_shared %s: %v", ErrChallengeCleanupFailed, challenge.ID, err)
+		}
 	}
 
 	instances, err := s.db.Queries.ListInstancesByChallenge(ctx, challengeUUID)
@@ -317,42 +331,54 @@ func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID str
 	if err != nil {
 		return sqlc.Challenge{}, fmt.Errorf("parse challenge id: %w", err)
 	}
-	if _, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role); err != nil {
-		return sqlc.Challenge{}, err
-	}
-
-	challenge, err := s.db.Queries.PublishChallenge(ctx, challengeUUID)
+	current, err := s.authorizeChallengeOwner(ctx, challengeUUID, userID, role)
 	if err != nil {
 		return sqlc.Challenge{}, err
 	}
 
-	if challenge.Type == string(runtime.TypeWebShared) {
-		if !challenge.Image.Valid || !challenge.InternalPort.Valid {
+	spawnedWebShared := false
+	if current.Type == string(runtime.TypeWebShared) {
+		if !current.Image.Valid || !current.InternalPort.Valid {
 			return sqlc.Challenge{}, ErrChallengeImageNotConfigured
 		}
 		if s.driver == nil {
 			return sqlc.Challenge{}, ErrRuntimeUnavailable
 		}
 
-		ttlSeconds := int(challenge.TtlSeconds)
-		if ttlSeconds <= 0 {
+		ttlSeconds := int(current.TtlSeconds)
+		if ttlSeconds <= 0 && s.cfg != nil {
 			ttlSeconds = s.cfg.DefaultTTLSeconds
 		}
 
 		_, err = s.driver.Spawn(ctx, runtime.SpawnRequest{
-			InstanceID:     challenge.ID.String(),
-			ChallengeID:    challenge.ID.String(),
+			InstanceID:     current.ID.String(),
+			ChallengeID:    current.ID.String(),
 			ChallengeType:  runtime.TypeWebShared,
-			Image:          challenge.Image.String,
-			InternalPort:   int(challenge.InternalPort.Int32),
+			Image:          current.Image.String,
+			InternalPort:   int(current.InternalPort.Int32),
 			TTLSeconds:     ttlSeconds,
-			ResourceCPU:    challenge.ResourceCpu,
-			ResourceMemory: challenge.ResourceMemory,
-			RuntimeClass:   challenge.RuntimeClass,
+			ResourceCPU:    current.ResourceCpu,
+			ResourceMemory: current.ResourceMemory,
+			RuntimeClass:   current.RuntimeClass,
 		})
 		if err != nil {
 			return sqlc.Challenge{}, err
 		}
+		spawnedWebShared = true
+	}
+
+	challenge, err := s.db.Queries.PublishChallenge(ctx, challengeUUID)
+	if err != nil {
+		if spawnedWebShared {
+			if destroyErr := s.driver.Destroy(context.WithoutCancel(ctx), runtime.InstanceRef{
+				InstanceID:    current.ID.String(),
+				ChallengeID:   current.ID.String(),
+				ChallengeType: runtime.TypeWebShared,
+			}); destroyErr != nil {
+				slog.Warn("PublishChallenge: rollback destroy web_shared failed", "challenge_id", current.ID, "err", destroyErr)
+			}
+		}
+		return sqlc.Challenge{}, err
 	}
 
 	return challenge, nil

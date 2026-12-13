@@ -209,6 +209,9 @@ func (h *Handler) Refresh(c echo.Context) error {
 	if err != nil {
 		return echo.ErrUnauthorized
 	}
+	if claims.TokenType != auth.TokenTypeRefresh {
+		return echo.ErrUnauthorized
+	}
 
 	// claims.UserID は string のため uuid.UUID に変換してから DB に渡す
 	uid, err := uuid.Parse(claims.UserID)

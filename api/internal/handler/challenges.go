@@ -7,9 +7,26 @@ import (
 	"strconv"
 
 	"github.com/labstack/echo/v4"
+	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
 	"github.com/sunak-tech/CTFbasis/api/internal/middleware"
+	"github.com/sunak-tech/CTFbasis/api/internal/runtime"
+	"github.com/sunak-tech/CTFbasis/api/internal/runtime/k8s"
 	"github.com/sunak-tech/CTFbasis/api/internal/service"
 )
+
+type challengeView struct {
+	sqlc.Challenge
+	SharedURL string `json:"shared_url,omitempty"`
+}
+
+func (h *Handler) toChallengeView(ch sqlc.Challenge) challengeView {
+	view := challengeView{Challenge: ch}
+	if ch.Published && ch.Type == string(runtime.TypeWebShared) && h.Cfg != nil && h.Cfg.BaseDomain != "" {
+		host := "web-" + ch.ID.String() + "." + h.Cfg.BaseDomain
+		view.SharedURL = k8s.FormatChallengeURL(h.Cfg.IngressURLScheme, host, h.Cfg.IngressPublicPort)
+	}
+	return view
+}
 
 func (h *Handler) ListChallenges(c echo.Context) error {
 	challenges, err := h.DB.Queries.ListPublishedChallenges(c.Request().Context())
@@ -17,7 +34,11 @@ func (h *Handler) ListChallenges(c echo.Context) error {
 		slog.Error("ListChallenges: db error", "err", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list challenges")
 	}
-	return c.JSON(http.StatusOK, challenges)
+	views := make([]challengeView, 0, len(challenges))
+	for _, ch := range challenges {
+		views = append(views, h.toChallengeView(ch))
+	}
+	return c.JSON(http.StatusOK, views)
 }
 
 func (h *Handler) GetChallenge(c echo.Context) error {
@@ -40,7 +61,7 @@ func (h *Handler) GetChallenge(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "challenge not found")
 	}
 
-	return c.JSON(http.StatusOK, challenge)
+	return c.JSON(http.StatusOK, h.toChallengeView(challenge))
 }
 
 func (h *Handler) CreateChallenge(c echo.Context) error {

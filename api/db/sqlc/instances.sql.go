@@ -44,7 +44,7 @@ func (q *Queries) CountInstancesByChallengeType(ctx context.Context) ([]CountIns
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CountInstancesByChallengeTypeRow
+	items := []CountInstancesByChallengeTypeRow{}
 	for rows.Next() {
 		var i CountInstancesByChallengeTypeRow
 		if err := rows.Scan(&i.ChallengeType, &i.Count); err != nil {
@@ -178,7 +178,7 @@ func (q *Queries) ListActiveInstances(ctx context.Context) ([]Instance, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -217,7 +217,7 @@ func (q *Queries) ListAllInstances(ctx context.Context) ([]Instance, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -258,7 +258,7 @@ func (q *Queries) ListExpiredInstances(ctx context.Context) ([]Instance, error) 
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -297,7 +297,7 @@ func (q *Queries) ListInstancesByChallenge(ctx context.Context, challengeID uuid
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(
@@ -336,7 +336,7 @@ func (q *Queries) ListInstancesByUser(ctx context.Context, userID uuid.UUID) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Instance
+	items := []Instance{}
 	for rows.Next() {
 		var i Instance
 		if err := rows.Scan(

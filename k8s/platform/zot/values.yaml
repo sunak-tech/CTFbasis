@@ -137,3 +137,23 @@ resources:
   limits:
     cpu: "500m"
     memory: "512Mi"
+
+# Override Zot Helm chart default plain-HTTP /v2/ probes, which fail against TLS + htpasswd.
+startupProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  failureThreshold: 12
+
+livenessProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 10
+  periodSeconds: 20
+
+readinessProbe:
+  tcpSocket:
+    port: 5000
+  initialDelaySeconds: 5
+  periodSeconds: 10

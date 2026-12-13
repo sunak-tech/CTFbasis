@@ -830,3 +830,224 @@ func TestDriver_CleanupOrphanNamespaces(t *testing.T) {
 		}
 	}
 }
+
+func TestDriver_IngressRouteEntryPointsTLSAndURL(t *testing.T) {
+	ctx := context.Background()
+
+	assertEntryPointsAndTLS := func(t *testing.T, ir *unstructured.Unstructured, wantEntryPoint string, wantTLS bool) {
+		t.Helper()
+		eps, found, err := unstructured.NestedStringSlice(ir.Object, "spec", "entryPoints")
+		if err != nil || !found {
+			t.Fatalf("expected spec.entryPoints, found=%v err=%v", found, err)
+		}
+		if !reflect.DeepEqual(eps, []string{wantEntryPoint}) {
+			t.Fatalf("spec.entryPoints = %v, want [%q]", eps, wantEntryPoint)
+		}
+
+		tlsVal, tlsFound, err := unstructured.NestedFieldNoCopy(ir.Object, "spec", "tls")
+		if err != nil {
+			t.Fatalf("inspect spec.tls: %v", err)
+		}
+		if wantTLS {
+			if !tlsFound {
+				t.Fatal("expected spec.tls to be present when IngressTLSEnabled=true")
+			}
+			if _, ok := tlsVal.(map[string]interface{}); !ok {
+				t.Fatalf("expected spec.tls to be a map, got %T (%v)", tlsVal, tlsVal)
+			}
+		} else if tlsFound {
+			t.Fatalf("expected spec.tls to be omitted when IngressTLSEnabled=false, got %v", tlsVal)
+		}
+	}
+
+	t.Run("default uses web entrypoint without tls", func(t *testing.T) {
+		driver, _, dynClient := newTestDriver(nil)
+
+		for _, tc := range []struct {
+			chType runtime.ChallengeType
+			ns     string
+			name   string
+		}{
+			{runtime.TypeWebShared, sharedNamespace, "chall-web-def"},
+			{runtime.TypeWebPrivate, "inst-priv-def", perUserResourceName},
+		} {
+			_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+				InstanceID:     "priv-def",
+				UserID:         "user-1",
+				ChallengeID:    "web-def",
+				ChallengeType:  tc.chType,
+				Image:          "registry.local/challenges/web@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+				InternalPort:   8080,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			})
+			if err != nil {
+				t.Fatalf("Spawn %s failed: %v", tc.chType, err)
+			}
+
+			ir, err := dynClient.Resource(ingressRouteGVR).Namespace(tc.ns).Get(ctx, tc.name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get IngressRoute %s/%s: %v", tc.ns, tc.name, err)
+			}
+			assertEntryPointsAndTLS(t, ir, "web", false)
+		}
+	})
+
+	t.Run("websecure entrypoint with tls enabled", func(t *testing.T) {
+		driver, _, dynClient := newTestDriver(&config.Config{
+			BaseDomain:          "challs.example.com",
+			ConnectHost:         "play.example.com",
+			DefaultRuntimeClass: "gvisor",
+			ChallengeNodePool:   "challenge",
+			IngressEntryPoint:   "websecure",
+			IngressTLSEnabled:   true,
+			IngressURLScheme:    "https",
+		})
+
+		for _, tc := range []struct {
+			chType runtime.ChallengeType
+			ns     string
+			name   string
+		}{
+			{runtime.TypeWebShared, sharedNamespace, "chall-web-tls"},
+			{runtime.TypeWebPrivate, "inst-priv-tls", perUserResourceName},
+		} {
+			_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+				InstanceID:     "priv-tls",
+				UserID:         "user-1",
+				ChallengeID:    "web-tls",
+				ChallengeType:  tc.chType,
+				Image:          "registry.local/challenges/web@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+				InternalPort:   8080,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			})
+			if err != nil {
+				t.Fatalf("Spawn %s failed: %v", tc.chType, err)
+			}
+
+			ir, err := dynClient.Resource(ingressRouteGVR).Namespace(tc.ns).Get(ctx, tc.name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get IngressRoute %s/%s: %v", tc.ns, tc.name, err)
+			}
+			assertEntryPointsAndTLS(t, ir, "websecure", true)
+		}
+	})
+
+	t.Run("http scheme with public port 8080", func(t *testing.T) {
+		driver, _, _ := newTestDriver(&config.Config{
+			BaseDomain:          "127.0.0.1.nip.io",
+			ConnectHost:         "127.0.0.1",
+			DefaultRuntimeClass: "none",
+			IngressEntryPoint:   "web",
+			IngressTLSEnabled:   false,
+			IngressURLScheme:    "http",
+			IngressPublicPort:   8080,
+		})
+
+		sharedConn, err := driver.Spawn(ctx, runtime.SpawnRequest{
+			InstanceID:     "c123",
+			UserID:         "user-1",
+			ChallengeID:    "c123",
+			ChallengeType:  runtime.TypeWebShared,
+			Image:          "registry.local/challenges/web@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+			InternalPort:   8080,
+			ResourceCPU:    "500m",
+			ResourceMemory: "256Mi",
+		})
+		if err != nil {
+			t.Fatalf("Spawn web_shared failed: %v", err)
+		}
+		wantSharedURL := "http://web-c123.127.0.0.1.nip.io:8080"
+		if sharedConn.URL != wantSharedURL {
+			t.Fatalf("web_shared URL = %q, want %q", sharedConn.URL, wantSharedURL)
+		}
+
+		privConn, err := driver.Spawn(ctx, runtime.SpawnRequest{
+			InstanceID:     "i456",
+			UserID:         "user-1",
+			ChallengeID:    "c456",
+			ChallengeType:  runtime.TypeWebPrivate,
+			Image:          "registry.local/challenges/web@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+			InternalPort:   8000,
+			ResourceCPU:    "500m",
+			ResourceMemory: "256Mi",
+		})
+		if err != nil {
+			t.Fatalf("Spawn web_private failed: %v", err)
+		}
+		wantPrivURL := "http://inst-i456.127.0.0.1.nip.io:8080"
+		if privConn.URL != wantPrivURL {
+			t.Fatalf("web_private URL = %q, want %q", privConn.URL, wantPrivURL)
+		}
+
+		st, err := driver.Status(ctx, runtime.InstanceRef{
+			InstanceID:    "i456",
+			ChallengeID:   "c456",
+			UserID:        "user-1",
+			ChallengeType: runtime.TypeWebPrivate,
+		})
+		if err != nil {
+			t.Fatalf("Status web_private failed: %v", err)
+		}
+		if st.Connection == nil || st.Connection.URL != wantPrivURL {
+			t.Fatalf("Status web_private URL = %+v, want %q", st.Connection, wantPrivURL)
+		}
+	})
+}
+
+func TestDriver_NodePortExternalTrafficPolicy(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name       string
+		cfgPolicy  string
+		wantPolicy corev1.ServiceExternalTrafficPolicy
+	}{
+		{
+			name:       "default is Local",
+			cfgPolicy:  "",
+			wantPolicy: corev1.ServiceExternalTrafficPolicyLocal,
+		},
+		{
+			name:       "Cluster when configured",
+			cfgPolicy:  "Cluster",
+			wantPolicy: corev1.ServiceExternalTrafficPolicyCluster,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, client, _ := newTestDriver(&config.Config{
+				BaseDomain:                    "challs.example.com",
+				ConnectHost:                   "play.example.com",
+				DefaultRuntimeClass:           "gvisor",
+				ChallengeNodePool:             "challenge",
+				NodePortExternalTrafficPolicy: tc.cfgPolicy,
+			})
+
+			_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+				InstanceID:     "np-test-1",
+				UserID:         "user-1",
+				ChallengeID:    "chall-np",
+				ChallengeType:  runtime.TypePwn,
+				Image:          "registry.local/challenges/pwn@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+				InternalPort:   9999,
+				NodePort:       30300,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			})
+			if err != nil {
+				t.Fatalf("Spawn failed: %v", err)
+			}
+
+			svc, err := client.CoreV1().Services("inst-np-test-1").Get(ctx, perUserResourceName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get service: %v", err)
+			}
+			if svc.Spec.ExternalTrafficPolicy != tc.wantPolicy {
+				t.Fatalf("ExternalTrafficPolicy = %q, want %q", svc.Spec.ExternalTrafficPolicy, tc.wantPolicy)
+			}
+		})
+	}
+}

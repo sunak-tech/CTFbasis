@@ -6,6 +6,14 @@ resources:
   - cloudflared.yaml
   - ingressroutes.yaml
 
+images:
+  - name: ctfbasis/api
+    newName: ghcr.io/sunak-tech/ctfbasis-api
+    newTag: v0.1.0
+  - name: ctfbasis/web
+    newName: ghcr.io/sunak-tech/ctfbasis-web
+    newTag: v0.1.0
+
 patches:
   - path: patch-system-placement.yaml
   - path: patch-prod-env.yaml

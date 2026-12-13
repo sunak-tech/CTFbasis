@@ -7,9 +7,15 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+const (
+	TokenTypeAccess  = "access"
+	TokenTypeRefresh = "refresh"
+)
+
 type Claims struct {
-	UserID string `json:"user_id"`
-	Role   string `json:"role"`
+	UserID    string `json:"user_id"`
+	Role      string `json:"role"`
+	TokenType string `json:"token_type"`
 	jwt.RegisteredClaims
 }
 
@@ -19,13 +25,13 @@ type TokenPair struct {
 }
 
 func IssueTokenPair(userID, role, secret string, expireMinutes int) (*TokenPair, error) {
-	access, err := issueToken(userID, role, secret, time.Duration(expireMinutes)*time.Minute)
+	access, err := issueToken(userID, role, TokenTypeAccess, secret, time.Duration(expireMinutes)*time.Minute)
 	if err != nil {
 		return nil, err
 	}
 
 	// リフレッシュトークンはロールを持たない・有効期限7日
-	refresh, err := issueToken(userID, "", secret, 7*24*time.Hour)
+	refresh, err := issueToken(userID, "", TokenTypeRefresh, secret, 7*24*time.Hour)
 	if err != nil {
 		return nil, err
 	}
@@ -33,10 +39,11 @@ func IssueTokenPair(userID, role, secret string, expireMinutes int) (*TokenPair,
 	return &TokenPair{AccessToken: access, RefreshToken: refresh}, nil
 }
 
-func issueToken(userID, role, secret string, ttl time.Duration) (string, error) {
+func issueToken(userID, role, tokenType, secret string, ttl time.Duration) (string, error) {
 	claims := Claims{
-		UserID: userID,
-		Role:   role,
+		UserID:    userID,
+		Role:      role,
+		TokenType: tokenType,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),

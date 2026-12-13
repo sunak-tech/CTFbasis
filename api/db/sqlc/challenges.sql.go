@@ -27,7 +27,7 @@ func (q *Queries) CountChallengesByPublished(ctx context.Context) ([]CountChalle
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CountChallengesByPublishedRow
+	items := []CountChallengesByPublishedRow{}
 	for rows.Next() {
 		var i CountChallengesByPublishedRow
 		if err := rows.Scan(&i.Published, &i.Count); err != nil {
@@ -141,7 +141,7 @@ func (q *Queries) ListAllChallenges(ctx context.Context) ([]Challenge, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Challenge
+	items := []Challenge{}
 	for rows.Next() {
 		var i Challenge
 		if err := rows.Scan(
@@ -186,7 +186,7 @@ func (q *Queries) ListChallengesByAuthor(ctx context.Context, authorID uuid.UUID
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Challenge
+	items := []Challenge{}
 	for rows.Next() {
 		var i Challenge
 		if err := rows.Scan(
@@ -231,7 +231,7 @@ func (q *Queries) ListPublishedChallenges(ctx context.Context) ([]Challenge, err
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Challenge
+	items := []Challenge{}
 	for rows.Next() {
 		var i Challenge
 		if err := rows.Scan(

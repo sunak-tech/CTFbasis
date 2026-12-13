@@ -28,6 +28,11 @@ data:
   SSH_PORT_RANGE_END: "32767"
   CLEANUP_INTERVAL_SECONDS: "60"
   INTERNAL_API_BASE_URL: "http://challenge-api.ctf-system.svc.cluster.local:8080"
+  INGRESS_ENTRYPOINT: "web"
+  INGRESS_TLS_ENABLED: "false"
+  INGRESS_URL_SCHEME: "https"
+  INGRESS_PUBLIC_PORT: "0"
+  NODEPORT_EXTERNAL_TRAFFIC_POLICY: "Local"
 ---
 apiVersion: apps/v1
 kind: Deployment

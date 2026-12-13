@@ -46,12 +46,17 @@ var ingressRouteGVR = schema.GroupVersionResource{
 var _ runtime.OrphanNamespaceCleaner = (*Driver)(nil)
 
 type Driver struct {
-	client              kubernetes.Interface
-	dynamic             dynamic.Interface
-	baseDomain          string
-	connectHost         string
-	defaultRuntimeClass string
-	challengeNodePool   string
+	client                kubernetes.Interface
+	dynamic               dynamic.Interface
+	baseDomain            string
+	connectHost           string
+	defaultRuntimeClass   string
+	challengeNodePool     string
+	ingressEntryPoint     string
+	ingressTLSEnabled     bool
+	ingressURLScheme      string
+	ingressPublicPort     int
+	nodePortTrafficPolicy corev1.ServiceExternalTrafficPolicy
 }
 
 func New(cfg *config.Config) (*Driver, error) {
@@ -86,16 +91,47 @@ func New(cfg *config.Config) (*Driver, error) {
 // ユニットテストで fake クライアントを差し込む用途にも使用する。
 func NewWithClients(client kubernetes.Interface, dynamicClient dynamic.Interface, cfg *config.Config) *Driver {
 	d := &Driver{
-		client:  client,
-		dynamic: dynamicClient,
+		client:                client,
+		dynamic:               dynamicClient,
+		ingressEntryPoint:     "web",
+		ingressTLSEnabled:     false,
+		ingressURLScheme:      "https",
+		ingressPublicPort:     0,
+		nodePortTrafficPolicy: corev1.ServiceExternalTrafficPolicyLocal,
 	}
 	if cfg != nil {
 		d.baseDomain = cfg.BaseDomain
 		d.connectHost = cfg.ConnectHost
 		d.defaultRuntimeClass = cfg.DefaultRuntimeClass
 		d.challengeNodePool = cfg.ChallengeNodePool
+		if ep := strings.TrimSpace(cfg.IngressEntryPoint); ep != "" {
+			d.ingressEntryPoint = ep
+		}
+		d.ingressTLSEnabled = cfg.IngressTLSEnabled
+		if scheme := strings.ToLower(strings.TrimSpace(cfg.IngressURLScheme)); scheme != "" {
+			d.ingressURLScheme = scheme
+		}
+		if cfg.IngressPublicPort > 0 {
+			d.ingressPublicPort = cfg.IngressPublicPort
+		}
+		if strings.EqualFold(strings.TrimSpace(cfg.NodePortExternalTrafficPolicy), "Cluster") {
+			d.nodePortTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster
+		}
 	}
 	return d
+}
+
+// FormatChallengeURL は web_shared / web_private 問題向けの公開 URL を組み立てる。
+// scheme が空の場合は "https" を既定とし、port > 0 の場合のみ ":<port>" を付与する。
+func FormatChallengeURL(scheme, host string, port int) string {
+	s := strings.ToLower(strings.TrimSpace(scheme))
+	if s == "" {
+		s = "https"
+	}
+	if port > 0 {
+		return fmt.Sprintf("%s://%s:%d", s, host, port)
+	}
+	return fmt.Sprintf("%s://%s", s, host)
 }
 
 func (d *Driver) Spawn(ctx context.Context, req runtime.SpawnRequest) (*runtime.ConnectionInfo, error) {
@@ -146,13 +182,14 @@ func (d *Driver) spawnWebShared(ctx context.Context, req runtime.SpawnRequest) (
 	if err := d.reconcileNetworkPolicy(ctx, sharedNamespace, name, req); err != nil {
 		return nil, err
 	}
-	if err := d.applyIngressRoute(ctx, sharedNamespace, name, fmt.Sprintf("web-%s.%s", req.ChallengeID, d.baseDomain)); err != nil {
+	host := fmt.Sprintf("web-%s.%s", req.ChallengeID, d.baseDomain)
+	if err := d.applyIngressRoute(ctx, sharedNamespace, name, host); err != nil {
 		return nil, err
 	}
 
 	return &runtime.ConnectionInfo{
 		Type: runtime.ConnectionTypeURL,
-		URL:  fmt.Sprintf("https://web-%s.%s", req.ChallengeID, d.baseDomain),
+		URL:  FormatChallengeURL(d.ingressURLScheme, host, d.ingressPublicPort),
 	}, nil
 }
 
@@ -198,7 +235,7 @@ func (d *Driver) spawnWebPrivate(ctx context.Context, req runtime.SpawnRequest) 
 
 	return &runtime.ConnectionInfo{
 		Type: runtime.ConnectionTypeURL,
-		URL:  fmt.Sprintf("https://%s", host),
+		URL:  FormatChallengeURL(d.ingressURLScheme, host, d.ingressPublicPort),
 	}, nil
 }
 
@@ -322,12 +359,23 @@ func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
 	propagation := metav1.DeletePropagationBackground
 	deleteOpts := metav1.DeleteOptions{PropagationPolicy: &propagation}
 
-	_ = d.client.AppsV1().Deployments(sharedNamespace).Delete(ctx, name, deleteOpts)
-	_ = d.client.CoreV1().Services(sharedNamespace).Delete(ctx, name, deleteOpts)
-	_ = d.client.NetworkingV1().NetworkPolicies(sharedNamespace).Delete(ctx, name, deleteOpts)
-	_ = d.dynamic.Resource(ingressRouteGVR).Namespace(sharedNamespace).Delete(ctx, name, deleteOpts)
+	var errs []error
+	if err := d.client.AppsV1().Deployments(sharedNamespace).Delete(ctx, name, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+		errs = append(errs, fmt.Errorf("delete deployment %s: %w", name, err))
+	}
+	if err := d.client.CoreV1().Services(sharedNamespace).Delete(ctx, name, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+		errs = append(errs, fmt.Errorf("delete service %s: %w", name, err))
+	}
+	if err := d.client.NetworkingV1().NetworkPolicies(sharedNamespace).Delete(ctx, name, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+		errs = append(errs, fmt.Errorf("delete networkpolicy %s: %w", name, err))
+	}
+	if d.dynamic != nil {
+		if err := d.dynamic.Resource(ingressRouteGVR).Namespace(sharedNamespace).Delete(ctx, name, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("delete ingressroute %s: %w", name, err))
+		}
+	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 func (d *Driver) Status(ctx context.Context, ref runtime.InstanceRef) (*runtime.InstanceStatus, error) {
@@ -372,12 +420,12 @@ func (d *Driver) webConnectionInfo(ref runtime.InstanceRef) *runtime.ConnectionI
 	case runtime.TypeWebShared:
 		return &runtime.ConnectionInfo{
 			Type: runtime.ConnectionTypeURL,
-			URL:  fmt.Sprintf("https://web-%s.%s", ref.InstanceID, d.baseDomain),
+			URL:  FormatChallengeURL(d.ingressURLScheme, fmt.Sprintf("web-%s.%s", ref.InstanceID, d.baseDomain), d.ingressPublicPort),
 		}
 	case runtime.TypeWebPrivate:
 		return &runtime.ConnectionInfo{
 			Type: runtime.ConnectionTypeURL,
-			URL:  fmt.Sprintf("https://inst-%s.%s", ref.InstanceID, d.baseDomain),
+			URL:  FormatChallengeURL(d.ingressURLScheme, fmt.Sprintf("inst-%s.%s", ref.InstanceID, d.baseDomain), d.ingressPublicPort),
 		}
 	default:
 		return nil
@@ -701,13 +749,18 @@ func (d *Driver) reconcileService(ctx context.Context, namespace, name string, r
 }
 
 // reconcileNodePortService は pwn/ssh/boot2root 用の NodePort Service。クラスタ外から
-// req.NodePort へ直接 TCP 接続できるようにし、ExternalTrafficPolicy: Local で実送信元IPを保持する。
+// req.NodePort へ直接 TCP 接続できるようにする。ExternalTrafficPolicy は設定値（既定 Local、
+// マルチノードで外部 L4 LB がない場合は Cluster）に従う。
 func (d *Driver) reconcileNodePortService(ctx context.Context, namespace, name string, req runtime.SpawnRequest) error {
+	policy := d.nodePortTrafficPolicy
+	if policy == "" {
+		policy = corev1.ServiceExternalTrafficPolicyLocal
+	}
 	service := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: corev1.ServiceSpec{
 			Type:                  corev1.ServiceTypeNodePort,
-			ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyLocal,
+			ExternalTrafficPolicy: policy,
 			Selector:              map[string]string{"app": name},
 			Ports: []corev1.ServicePort{{
 				Name:       "tcp",
@@ -879,6 +932,26 @@ func (d *Driver) applyNetworkPolicy(ctx context.Context, namespace string, netwo
 }
 
 func (d *Driver) applyIngressRoute(ctx context.Context, namespace, name, host string) error {
+	entryPoint := d.ingressEntryPoint
+	if entryPoint == "" {
+		entryPoint = "web"
+	}
+
+	spec := map[string]interface{}{
+		"entryPoints": []interface{}{entryPoint},
+		"routes": []interface{}{map[string]interface{}{
+			"kind":  "Rule",
+			"match": fmt.Sprintf("Host(`%s`)", host),
+			"services": []interface{}{map[string]interface{}{
+				"name": name,
+				"port": int64(80),
+			}},
+		}},
+	}
+	if d.ingressTLSEnabled {
+		spec["tls"] = map[string]interface{}{}
+	}
+
 	obj := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "traefik.io/v1alpha1",
 		"kind":       "IngressRoute",
@@ -887,18 +960,7 @@ func (d *Driver) applyIngressRoute(ctx context.Context, namespace, name, host st
 			"namespace": namespace,
 			"labels":    map[string]interface{}{"app": name},
 		},
-		"spec": map[string]interface{}{
-			"entryPoints": []interface{}{"websecure"},
-			"routes": []interface{}{map[string]interface{}{
-				"kind":  "Rule",
-				"match": fmt.Sprintf("Host(`%s`)", host),
-				"services": []interface{}{map[string]interface{}{
-					"name": name,
-					"port": int64(80),
-				}},
-			}},
-			"tls": map[string]interface{}{},
-		},
+		"spec": spec,
 	}}
 
 	resourceClient := d.dynamic.Resource(ingressRouteGVR).Namespace(namespace)

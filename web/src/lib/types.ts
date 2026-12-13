@@ -42,6 +42,7 @@ export interface ApiChallenge {
   resource_memory: string;
   ttl_seconds: number;
   published: boolean;
+  shared_url?: string;
   created_at: string;
   updated_at: string;
 }
@@ -61,6 +62,7 @@ export interface Challenge {
   resourceMemory: string;
   ttlSeconds: number;
   published: boolean;
+  sharedUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -81,6 +83,7 @@ export function toChallenge(raw: ApiChallenge): Challenge {
     resourceMemory: raw.resource_memory,
     ttlSeconds: raw.ttl_seconds,
     published: raw.published,
+    sharedUrl: raw.shared_url || undefined,
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
   };

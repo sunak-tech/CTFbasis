@@ -294,3 +294,35 @@ func TestInternalInstanceCredentialsAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestJWTTokenTypeEnforcement(t *testing.T) {
+	e, _ := New(testConfig(), nil)
+
+	pair, err := auth.IssueTokenPair("00000000-0000-0000-0000-000000000001", "player", "test-secret", 60)
+	if err != nil {
+		t.Fatalf("issue token pair: %v", err)
+	}
+
+	t.Run("refresh token rejected on GET /api/challenges with 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/challenges", nil)
+		req.Header.Set("Authorization", "Bearer "+pair.RefreshToken)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected status %d, got %d (body=%s)", http.StatusUnauthorized, rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("access token rejected on POST /api/auth/refresh with 401", func(t *testing.T) {
+		body := `{"refresh_token":"` + pair.AccessToken + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/refresh", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected status %d, got %d (body=%s)", http.StatusUnauthorized, rec.Code, rec.Body.String())
+		}
+	})
+}

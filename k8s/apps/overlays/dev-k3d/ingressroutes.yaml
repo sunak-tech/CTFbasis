@@ -8,8 +8,15 @@ spec:
   entryPoints:
     - web
   routes:
+    - match: Host(`portal.127.0.0.1.nip.io`) && PathPrefix(`/api`)
+      kind: Rule
+      priority: 20
+      services:
+        - name: challenge-api
+          port: 8080
     - match: Host(`portal.127.0.0.1.nip.io`)
       kind: Rule
+      priority: 10
       services:
         - name: web
           port: 3000
