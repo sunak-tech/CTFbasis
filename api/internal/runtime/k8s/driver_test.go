@@ -1051,3 +1051,53 @@ func TestDriver_NodePortExternalTrafficPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestDriver_DestroyPerUserDeletesServiceBeforeNamespace(t *testing.T) {
+	ctx := context.Background()
+	driver, client, _ := newTestDriver(nil)
+
+	_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+		InstanceID:     "destroy-order-1",
+		UserID:         "user-1",
+		ChallengeID:    "chall-ssh",
+		ChallengeType:  runtime.TypeSSH,
+		Image:          "registry.local/challenges/ssh@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+		InternalPort:   22,
+		NodePort:       32000,
+		ResourceCPU:    "500m",
+		ResourceMemory: "256Mi",
+	})
+	if err != nil {
+		t.Fatalf("Spawn failed: %v", err)
+	}
+
+	client.ClearActions()
+
+	if err := driver.Destroy(ctx, runtime.InstanceRef{
+		InstanceID:    "destroy-order-1",
+		ChallengeID:   "chall-ssh",
+		ChallengeType: runtime.TypeSSH,
+	}); err != nil {
+		t.Fatalf("Destroy failed: %v", err)
+	}
+
+	var deleteOrder []string
+	for _, act := range client.Actions() {
+		if act.GetVerb() == "delete" {
+			deleteOrder = append(deleteOrder, act.GetResource().Resource)
+		}
+	}
+	wantOrder := []string{"services", "namespaces"}
+	if !reflect.DeepEqual(deleteOrder, wantOrder) {
+		t.Fatalf("delete order = %v, want %v", deleteOrder, wantOrder)
+	}
+
+	// Service / Namespace が既に存在しない場合（NotFound）でも成功すること。
+	if err := driver.Destroy(ctx, runtime.InstanceRef{
+		InstanceID:    "destroy-order-1",
+		ChallengeID:   "chall-ssh",
+		ChallengeType: runtime.TypeSSH,
+	}); err != nil {
+		t.Fatalf("second Destroy should ignore NotFound, got: %v", err)
+	}
+}

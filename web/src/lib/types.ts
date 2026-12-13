@@ -159,3 +159,26 @@ export interface UpdateChallengeRequest {
   resource_memory?: string;
   ttl_seconds?: number;
 }
+
+export const USER_ROLES = ["player", "author", "admin"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export interface AdminUser {
+  id: string;
+  username: string;
+  role: UserRole;
+  created_at: string;
+}
+
+export interface AdminStats {
+  total_users: number;
+  challenges_published: number;
+  challenges_draft: number;
+  running_instances: number;
+  instances_by_type: Record<string, number>;
+}
+
+export interface AdminCleanupResponse {
+  destroyed: number;
+  errors?: string;
+}

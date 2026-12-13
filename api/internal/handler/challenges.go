@@ -41,6 +41,38 @@ func (h *Handler) ListChallenges(c echo.Context) error {
 	return c.JSON(http.StatusOK, views)
 }
 
+func (h *Handler) ListAuthorChallenges(c echo.Context) error {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
+	role, _ := c.Get(middleware.CtxRole).(string)
+
+	var (
+		challenges []sqlc.Challenge
+		err        error
+	)
+	if role == "admin" {
+		challenges, err = h.DB.Queries.ListAllChallenges(c.Request().Context())
+	} else {
+		authorUUID, parseErr := parseUUID(userID)
+		if parseErr != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid user id")
+		}
+		challenges, err = h.DB.Queries.ListChallengesByAuthor(c.Request().Context(), authorUUID)
+	}
+	if err != nil {
+		slog.Error("ListAuthorChallenges: db error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list author challenges")
+	}
+
+	views := make([]challengeView, 0, len(challenges))
+	for _, ch := range challenges {
+		views = append(views, h.toChallengeView(ch))
+	}
+	return c.JSON(http.StatusOK, views)
+}
+
 func (h *Handler) GetChallenge(c echo.Context) error {
 	id := c.Param("id")
 	role, _ := c.Get(middleware.CtxRole).(string)

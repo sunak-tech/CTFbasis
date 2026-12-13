@@ -85,6 +85,9 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	challenges.POST("/:id/artifact", h.UploadChallengeArtifact, requireAuthor)
 	challenges.POST("/:id/instances", h.SpawnInstance)
 
+	// author
+	protected.GET("/author/challenges", h.ListAuthorChallenges, requireAuthor)
+
 	// instances
 	// TODO: GetInstance / RestartInstance / DestroyInstance を実装する
 	instances := protected.Group("/instances")

@@ -8,13 +8,17 @@ echo "ctf:${PASSWORD}" | chpasswd
 echo "[*] SSH challenge starting..."
 echo "[*] Instance ID: ${INSTANCE_ID:-unknown}"
 
-# API に認証情報を通知
+# API に認証情報を通知（新 Namespace の NetworkPolicy / DNS 反映待ちに備えてリトライする）
 if [ -n "${INSTANCE_ID}" ] && [ -n "${INTERNAL_API_URL}" ]; then
-    curl -s -X POST "${INTERNAL_API_URL}/internal/instances/${INSTANCE_ID}/credentials" \
+    if curl -fsS --retry 10 --retry-delay 1 --retry-max-time 30 --retry-all-errors \
+      -X POST "${INTERNAL_API_URL}/internal/instances/${INSTANCE_ID}/credentials" \
       -H "Content-Type: application/json" \
       -H "X-Internal-Token: ${INTERNAL_API_TOKEN}" \
-      -d "{\"username\": \"ctf\", \"password\": \"${PASSWORD}\"}" \
-      && echo "[*] Credentials registered."
+      -d "{\"username\": \"ctf\", \"password\": \"${PASSWORD}\"}" ; then
+      echo "[*] Credentials registered."
+    else
+      echo "[!] Failed to register credentials with ${INTERNAL_API_URL}" >&2
+    fi
 fi
 
 exec /usr/sbin/sshd -D -e

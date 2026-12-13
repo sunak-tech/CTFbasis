@@ -123,6 +123,7 @@ func TestChallengeMutationRoutesRequireAuthorOrAdminRole(t *testing.T) {
 		method string
 		path   string
 	}{
+		{http.MethodGet, "/api/author/challenges"},
 		{http.MethodPost, "/api/challenges"},
 		{http.MethodPatch, "/api/challenges/" + sampleID},
 		{http.MethodDelete, "/api/challenges/" + sampleID},

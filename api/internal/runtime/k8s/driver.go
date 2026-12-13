@@ -347,6 +347,11 @@ func (d *Driver) spawnSSH(ctx context.Context, req runtime.SpawnRequest) (conn *
 func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
 	if isPerUserNamespaceType(ref.ChallengeType) {
 		namespace := instanceNamespace(ref.InstanceID)
+		// NodePort は Namespace の非同期削除が完了するまで Service が握り続けるため、
+		// 先に Service を明示削除して即座に NodePort を解放する。
+		if err := d.client.CoreV1().Services(namespace).Delete(ctx, perUserResourceName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete service %s/%s: %w", namespace, perUserResourceName, err)
+		}
 		propagation := metav1.DeletePropagationForeground
 		err := d.client.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{PropagationPolicy: &propagation})
 		if err != nil && !apierrors.IsNotFound(err) {

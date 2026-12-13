@@ -318,12 +318,54 @@ func (s *ChallengeService) UploadArtifact(ctx context.Context, challengeID strin
 		return sqlc.Challenge{}, fmt.Errorf("push artifact image: %w", err)
 	}
 
-	return s.db.Queries.UpdateChallengeArtifact(ctx, sqlc.UpdateChallengeArtifactParams{
+	updated, err := s.db.Queries.UpdateChallengeArtifact(ctx, sqlc.UpdateChallengeArtifactParams{
 		ID:           challengeUUID,
 		Image:        sql.NullString{String: targetRef, Valid: true},
 		InternalPort: sql.NullInt32{Int32: int32(internalPort), Valid: true},
 		ComposeHash:  sql.NullString{String: composeHash, Valid: true},
 	})
+	if err != nil {
+		return sqlc.Challenge{}, err
+	}
+
+	if err := s.reconcilePublishedWebShared(ctx, updated); err != nil {
+		return sqlc.Challenge{}, fmt.Errorf("reconcile published web_shared: %w", err)
+	}
+
+	return updated, nil
+}
+
+// reconcilePublishedWebShared は既に公開中の web_shared 問題に対して
+// Artifact（イメージ / internal_port）が更新されたとき、稼働中の Deployment /
+// Service / NetworkPolicy を新しい設定で自動ローリング更新する。
+func (s *ChallengeService) reconcilePublishedWebShared(ctx context.Context, ch sqlc.Challenge) error {
+	if !ch.Published || ch.Type != string(runtime.TypeWebShared) {
+		return nil
+	}
+	if !ch.Image.Valid || !ch.InternalPort.Valid {
+		return ErrChallengeImageNotConfigured
+	}
+	if s.driver == nil {
+		return ErrRuntimeUnavailable
+	}
+
+	ttlSeconds := int(ch.TtlSeconds)
+	if ttlSeconds <= 0 && s.cfg != nil {
+		ttlSeconds = s.cfg.DefaultTTLSeconds
+	}
+
+	_, err := s.driver.Spawn(ctx, runtime.SpawnRequest{
+		InstanceID:     ch.ID.String(),
+		ChallengeID:    ch.ID.String(),
+		ChallengeType:  runtime.TypeWebShared,
+		Image:          ch.Image.String,
+		InternalPort:   int(ch.InternalPort.Int32),
+		TTLSeconds:     ttlSeconds,
+		ResourceCPU:    ch.ResourceCpu,
+		ResourceMemory: ch.ResourceMemory,
+		RuntimeClass:   ch.RuntimeClass,
+	})
+	return err
 }
 
 func (s *ChallengeService) PublishChallenge(ctx context.Context, challengeID string, userID string, role string) (sqlc.Challenge, error) {
