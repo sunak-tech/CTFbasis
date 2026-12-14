@@ -97,7 +97,7 @@ services:
 
 ### 2. 問題文からのディープリンク（Markdown）
 
-CTFd の各問題説明（Markdown）に `?next=` 付きの相対リンクを記載することで、SSO 認証後に特定のチャレンジ詳細ページやインスタンス一覧へ直接遷移できます。通常の Markdown リンクも `open_new_tab.js` により自動で別タブで開くため、CTFd の問題画面を閉じずに操作できます。
+CTFd の各問題説明（Markdown）に `?next=` 付きの相対リンクを記載することで、SSO 認証後に特定のチャレンジ詳細ページやインスタンス一覧へ直接遷移できます。CTFbasis の作問者画面（`/author/challenges` 一覧および `/author/challenges/<id>` の「CTFd 連携リンク」セクション）から Markdown スニペットをワンクリックでコピーできます。通常の Markdown リンクも `open_new_tab.js` により自動で別タブで開くため、CTFd の問題画面を閉じずに操作できます。
 
 ```markdown
 [環境を起動](/ctfbasis/login?next=/challenges/<challenge-uuid>)

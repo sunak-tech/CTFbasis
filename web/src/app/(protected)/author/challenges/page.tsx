@@ -3,12 +3,23 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { apiFetch, ApiError } from "@/lib/api-client";
+import { copyToClipboard, ctfdDeepLinkMarkdown } from "@/lib/clipboard";
 import { toChallenge, type ApiChallenge, type Challenge } from "@/lib/types";
 
 export default function AuthorChallengesPage() {
   const [challenges, setChallenges] = useState<Challenge[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  async function handleCopyMarkdown(challengeId: string) {
+    const ok = await copyToClipboard(ctfdDeepLinkMarkdown(challengeId));
+    if (!ok) return;
+    setCopiedId(challengeId);
+    window.setTimeout(() => {
+      setCopiedId((prev) => (prev === challengeId ? null : prev));
+    }, 2000);
+  }
 
   const load = useCallback(async () => {
     setError(null);
@@ -84,12 +95,21 @@ export default function AuthorChallengesPage() {
                     : "image未設定"}
                 </p>
               </div>
-              <Link
-                href={`/author/challenges/${c.id}`}
-                className="rounded border border-black/15 px-3 py-1.5 text-sm hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
-              >
-                編集・管理
-              </Link>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyMarkdown(c.id)}
+                  className="rounded border border-black/15 px-3 py-1.5 text-sm hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
+                >
+                  {copiedId === c.id ? "コピー済み" : "CTFdリンクコピー"}
+                </button>
+                <Link
+                  href={`/author/challenges/${c.id}`}
+                  className="rounded border border-black/15 px-3 py-1.5 text-sm hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
+                >
+                  編集・管理
+                </Link>
+              </div>
             </div>
           ))}
         </div>

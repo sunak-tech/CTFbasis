@@ -75,3 +75,4 @@ docker save my-web-chall:latest -o my-web-chall.tar
 1. ポータルへ `author` または `admin` アカウントでログインし、**Author → 新規作成** から問題メタデータを作成する。
 2. 問題編集画面の **Artifact アップロード** で `my-web-chall.tar` と `internal_port` を入力してアップロードする。
 3. **公開する** をクリックする（`web_shared` は公開後に別イメージ／ポートを再アップロードすると稼働中の Pod / Service が自動でローリング更新されます）。
+4. 編集画面の **CTFd 連携リンク** セクション（または問題一覧の「CTFdリンクコピー」ボタン）から Markdown スニペットをコピーし、CTFd の問題説明欄へそのまま貼り付けます。
