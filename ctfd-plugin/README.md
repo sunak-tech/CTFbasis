@@ -31,7 +31,9 @@ CTFd（独立 VM）から CTFbasis ポータルへ、HMAC-SHA256 + 使い捨て 
 ```text
 ctfd-plugin/
 ├── ctfbasis_sso/
-│   ├── __init__.py             # Blueprint (/ctfbasis/login) とナビバー登録
+│   ├── __init__.py             # Blueprint (/ctfbasis/login)・アセット・ナビバー登録
+│   ├── assets/
+│   │   └── open_new_tab.js     # /ctfbasis/login リンクへ target="_blank" rel="noopener noreferrer" を自動付与
 │   ├── signer.py               # HMAC-SHA256 署名・nonce 生成・next 検証
 │   └── config.json             # CTFd プラグインメタデータ（管理画面 Plugins メニュー登録用）
 ├── tests/                      # Python 標準ライブラリのみのユニットテスト
@@ -91,11 +93,11 @@ services:
 
 ### 1. ナビゲーションバーからの遷移
 
-プラグインを読み込むと、CTFd のナビゲーションバーに **`Instances`**（`CTFBASIS_MENU_TITLE` で変更可能）ボタンが追加されます。ログイン済み参加者がクリックすると `GET /ctfbasis/login` 経由で CTFbasis に SSO ログインし、`/challenges` へ遷移します。
+プラグインを読み込むと、CTFd のナビゲーションバーに **`Instances`**（`CTFBASIS_MENU_TITLE` で変更可能）ボタンが追加されます。ログイン済み参加者がクリックすると **別タブ**（`target="_blank" rel="noopener noreferrer"` 自動付与）で `GET /ctfbasis/login` 経由の SSO ログインが実行され、CTFbasis の `/challenges` が開きます。
 
 ### 2. 問題文からのディープリンク（Markdown）
 
-CTFd の各問題説明（Markdown）に `?next=` 付きの相対リンクを記載することで、SSO 認証後に特定のチャレンジ詳細ページやインスタンス一覧へ直接遷移できます。
+CTFd の各問題説明（Markdown）に `?next=` 付きの相対リンクを記載することで、SSO 認証後に特定のチャレンジ詳細ページやインスタンス一覧へ直接遷移できます。通常の Markdown リンクも `open_new_tab.js` により自動で別タブで開くため、CTFd の問題画面を閉じずに操作できます。
 
 ```markdown
 [環境を起動](/ctfbasis/login?next=/challenges/<challenge-uuid>)
