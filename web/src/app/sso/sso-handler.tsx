@@ -5,8 +5,15 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { loginWithCTFdSSO } from "@/lib/auth";
 
-// CTFd側プラグイン（別実装、docs/ctfd-sso-contract.md参照）が発行した
-// 署名付きURLからの遷移を受け取り、検証OKならログイン状態にして /challenges へ。
+export const SAFE_NEXT_RE = /^\/(challenges(\/[0-9a-fA-F-]+)?|instances)$/;
+
+function resolveNextPath(raw: string | null): string {
+  if (!raw) return "/challenges";
+  return SAFE_NEXT_RE.test(raw) ? raw : "/challenges";
+}
+
+// CTFd側プラグイン（ctfd-plugin/ctfbasis_sso、docs/ctfd-sso-contract.md参照）が発行した
+// 署名付きURLからの遷移を受け取り、検証OKならログイン状態にして遷移先（既定 /challenges）へ。
 export function SSOHandler() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -22,6 +29,7 @@ export function SSOHandler() {
     const timestampRaw = searchParams.get("timestamp");
     const nonce = searchParams.get("nonce");
     const signature = searchParams.get("signature");
+    const targetPath = resolveNextPath(searchParams.get("next"));
 
     if (!ctfdUserIdRaw || !username || !timestampRaw || !nonce || !signature) {
       // CTFd側が署名付きの5パラメータを揃えて遷移させてくる前提のページ。
@@ -51,7 +59,7 @@ export function SSOHandler() {
       signature,
     })
       .then(() => {
-        router.replace("/challenges");
+        router.replace(targetPath);
       })
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : "ログインに失敗しました");

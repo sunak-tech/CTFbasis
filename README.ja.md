@@ -4,7 +4,7 @@
 
 Kubernetes 上で動作する独立型 CTF チャレンジ配布・インスタンス管理基盤です。
 
-> **ステータス:** 開発中（ローカル `k3d` で実機 E2E 検証済み。本番 Proxmox VE 構築および外部 CTFd プラグインは今後実施予定）
+> **ステータス:** 開発中（ローカル `k3d` で実機 E2E 検証済み・[CTFd SSO プラグイン](ctfd-plugin/README.md)同梱済み。本番 Proxmox VE 構築は今後実施予定）
 
 ## 概要
 
@@ -107,6 +107,7 @@ kubectl apply -k k8s/apps/overlays/prod-proxmox
 CTFbasis/
 ├── api/                    # Backend API (Go + Echo v4, PostgreSQL/sqlc, Redis, K8s driver)
 ├── web/                    # Frontend UI (Next.js App Router + TypeScript)
+├── ctfd-plugin/            # CTFd 側 SSO プラグイン (HMAC + nonce 署名・CTFd DB 変更不要)
 ├── k8s/
 │   ├── platform/           # Helmfile (Cilium, cert-manager, Traefik, Zot) & ポリシー
 │   └── apps/               # Kustomize base + dev-k3d / prod-proxmox オーバーレイ
@@ -122,6 +123,7 @@ CTFbasis/
 - [ローカル k3d 検証ガイド](docs/local-k3d-verification.md)
 - [3 層 Proxmox セキュアインフラ詳細設計書 & 段階構築 Runbook](docs/secure-infra-blueprint.md)
 - [CTFd SSO 連携仕様 v2（nonce + HttpOnly Cookie）](docs/ctfd-sso-contract.md)
+- [CTFd SSO プラグイン導入ガイド](ctfd-plugin/README.md)
 - [リポジトリ横断 整合性・リスク監査レポート](docs/repo-consistency-audit-2026-12-11.md)
 
 ## ライセンス

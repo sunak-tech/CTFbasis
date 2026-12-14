@@ -4,7 +4,7 @@
 
 Standalone CTF challenge distribution and per-user instance orchestration platform built on Kubernetes.
 
-> **Status:** Active development. Verified on local `k3d`; production Proxmox VE deployment and external CTFd plugin are in progress.
+> **Status:** Active development. Verified on local `k3d`; CTFd SSO plugin included in [ctfd-plugin/](ctfd-plugin/README.md); production Proxmox VE deployment is in progress.
 
 ## Overview
 
@@ -107,6 +107,7 @@ See [.env.example](.env.example) and [k8s/apps/base/challenge-api.yaml](k8s/apps
 CTFbasis/
 ├── api/                    # Go + Echo v4 API (PostgreSQL/sqlc, Redis, K8s driver)
 ├── web/                    # Next.js (App Router) + TypeScript UI
+├── ctfd-plugin/            # CTFd SSO plugin (HMAC + nonce, zero CTFd DB changes)
 ├── k8s/
 │   ├── platform/           # Helmfile (Cilium, cert-manager, Traefik, Zot) & policies
 │   └── apps/               # Kustomize base + dev-k3d / prod-proxmox overlays
@@ -122,6 +123,7 @@ CTFbasis/
 - [Local k3d Verification Guide](docs/local-k3d-verification.md)
 - [3-Tier Proxmox Secure Infrastructure Blueprint & Runbook](docs/secure-infra-blueprint.md)
 - [CTFd SSO Contract (v2, nonce + HttpOnly Cookie)](docs/ctfd-sso-contract.md)
+- [CTFd SSO Plugin Guide](ctfd-plugin/README.md)
 - [Repository Consistency Audit Report](docs/repo-consistency-audit-2026-12-11.md)
 
 ## License

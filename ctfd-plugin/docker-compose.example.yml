@@ -1,0 +1,41 @@
+# CTFd + CTFbasis SSO プラグイン起動用 Compose 例
+#
+# 使い方:
+#   1. cp .env.example .env
+#   2. .env の CTFBASIS_PORTAL_URL と CTFD_SSO_SECRET を環境に合わせて編集
+#      - ローカル dev-k3d: CTFBASIS_PORTAL_URL=http://portal.127.0.0.1.nip.io:8080
+#      - 本番 HTTPS:       CTFBASIS_PORTAL_URL=https://portal.example.org
+#   3. docker compose -f docker-compose.example.yml up -d
+#
+# 本番運用時の注意:
+#   - CTFd 自体も HTTPS リバースプロキシ（Nginx / Caddy / Traefik 等）配下に配置し、
+#     CTFD_REVERSE_PROXY=true を設定してください。
+#   - 署名タイムスタンプ検証のため、CTFd ホストと CTFbasis クラスタ双方で NTP 同期を有効にしてください。
+#   - 大規模運用では外部または別コンテナの MariaDB (DATABASE_URL) と Redis (REDIS_URL) の併用を推奨します。
+
+services:
+  ctfd:
+    image: ctfd/ctfd:latest
+    restart: unless-stopped
+    ports:
+      - "${CTFD_PORT:-8000}:8000"
+    environment:
+      # CTFd 基本設定
+      SECRET_KEY: "${CTFD_SECRET_KEY:-changeme_ctfd_secret_key}"
+      REVERSE_PROXY: "${CTFD_REVERSE_PROXY:-false}"
+      WORKERS: "${CTFD_WORKERS:-1}"
+      LOG_FOLDER: /var/log/CTFd
+      UPLOAD_FOLDER: /var/uploads
+
+      # CTFbasis SSO プラグイン設定
+      # ローカル dev-k3d 例: http://portal.127.0.0.1.nip.io:8080
+      # 本番 HTTPS 例:       https://portal.example.org
+      CTFBASIS_PORTAL_URL: "${CTFBASIS_PORTAL_URL:-}"
+      # CTFbasis API 側の CTFD_SSO_SECRET と完全一致させること（32 バイト以上のランダム値推奨）
+      CTFD_SSO_SECRET: "${CTFD_SSO_SECRET:-}"
+      # CTFd ナビゲーションバーに表示するリンク名（未設定時は "Instances"）
+      CTFBASIS_MENU_TITLE: "${CTFBASIS_MENU_TITLE:-Instances}"
+    volumes:
+      - ./ctfbasis_sso:/opt/CTFd/CTFd/plugins/ctfbasis_sso:ro
+      - ./.data/CTFd/logs:/var/log/CTFd
+      - ./.data/CTFd/uploads:/var/uploads
