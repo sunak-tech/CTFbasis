@@ -4,6 +4,11 @@ import { use, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { apiFetch, ApiError } from "@/lib/api-client";
 import {
+  copyToClipboard,
+  ctfdDeepLinkMarkdown,
+  ctfdDeepLinkPath,
+} from "@/lib/clipboard";
+import {
   RUNTIME_CLASSES,
   toChallenge,
   type ApiChallenge,
@@ -37,6 +42,17 @@ export default function EditChallengePage({
 
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  async function handleCopy(key: string, value: string) {
+    const ok = await copyToClipboard(value);
+    if (!ok) return;
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 2000);
+  }
 
   async function load() {
     try {
@@ -123,6 +139,7 @@ export default function EditChallengePage({
         method: "POST",
       });
       setChallenge(toChallenge(raw));
+      await load();
     } catch (err) {
       // 403(所有者でない) / 400(image未設定) は respondServiceError
       // (api/internal/handler/helper.go) が message を返すのでそのまま表示する。
@@ -316,6 +333,71 @@ export default function EditChallengePage({
           </button>
         )}
         {publishError && <p className="text-sm text-red-600 dark:text-red-400">{publishError}</p>}
+      </section>
+
+      <section className="space-y-3 rounded-lg border border-black/10 p-4 dark:border-white/15">
+        <h2 className="font-medium">CTFd 連携リンク</h2>
+        <p className="text-xs text-black/60 dark:text-white/60">
+          CTFd の問題説明（Markdown）にそのまま貼り付けて使えます。<code>ctfbasis_sso</code> プラグインにより自動で別タブで開きます。
+        </p>
+        {!challenge.published && (
+          <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+            現在は下書き状態です。CTFd に貼ったリンクから参加者が開くには、先に上の「公開する」を実行してください。
+          </p>
+        )}
+        <div className="space-y-2">
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-black/70 dark:text-white/70">CTFd Markdown 用</p>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 overflow-x-auto rounded bg-black/5 px-2.5 py-1.5 text-xs dark:bg-white/10">
+                {ctfdDeepLinkMarkdown(challenge.id)}
+              </code>
+              <button
+                type="button"
+                onClick={() => handleCopy("markdown", ctfdDeepLinkMarkdown(challenge.id))}
+                className="shrink-0 rounded border border-black/15 px-3 py-1.5 text-xs hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
+              >
+                {copiedKey === "markdown" ? "コピー済み" : "コピー"}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-black/70 dark:text-white/70">パスのみ</p>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 overflow-x-auto rounded bg-black/5 px-2.5 py-1.5 text-xs dark:bg-white/10">
+                {ctfdDeepLinkPath(challenge.id)}
+              </code>
+              <button
+                type="button"
+                onClick={() => handleCopy("path", ctfdDeepLinkPath(challenge.id))}
+                className="shrink-0 rounded border border-black/15 px-3 py-1.5 text-xs hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
+              >
+                {copiedKey === "path" ? "コピー済み" : "コピー"}
+              </button>
+            </div>
+          </div>
+
+          {challenge.type === "web_shared" && challenge.published && challenge.sharedUrl && (
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-black/70 dark:text-white/70">
+                共有問題 URL（直接リンク / web_shared のみ）
+              </p>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 overflow-x-auto rounded bg-black/5 px-2.5 py-1.5 text-xs dark:bg-white/10">
+                  {challenge.sharedUrl}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => handleCopy("sharedUrl", challenge.sharedUrl!)}
+                  className="shrink-0 rounded border border-black/15 px-3 py-1.5 text-xs hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
+                >
+                  {copiedKey === "sharedUrl" ? "コピー済み" : "コピー"}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </section>
 
       <section className="space-y-3 rounded-lg border border-red-300 p-4 dark:border-red-800">

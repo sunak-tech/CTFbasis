@@ -62,6 +62,8 @@ def _make_stub_modules():
     """Build in-memory stubs for flask and CTFd so tests need no third-party deps."""
     state: dict[str, object] = {
         "menu_entries": [],
+        "asset_dirs": [],
+        "scripts": [],
         "authed_only_calls": 0,
         "authenticated": True,
         "current_user": SimpleNamespace(id=42, name="alice"),
@@ -95,6 +97,12 @@ def _make_stub_modules():
     def fake_register_user_page_menu_bar(title: str, route: str) -> None:
         state["menu_entries"].append((title, route))  # type: ignore[attr-defined]
 
+    def fake_register_plugin_assets_directory(app, base_path: str) -> None:
+        state["asset_dirs"].append((app, base_path))  # type: ignore[attr-defined]
+
+    def fake_register_plugin_script(url: str) -> None:
+        state["scripts"].append(url)  # type: ignore[attr-defined]
+
     def fake_authed_only(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
@@ -111,6 +119,12 @@ def _make_stub_modules():
 
     ctfd_plugins_mod.register_user_page_menu_bar = (  # type: ignore[attr-defined]
         fake_register_user_page_menu_bar
+    )
+    ctfd_plugins_mod.register_plugin_assets_directory = (  # type: ignore[attr-defined]
+        fake_register_plugin_assets_directory
+    )
+    ctfd_plugins_mod.register_plugin_script = (  # type: ignore[attr-defined]
+        fake_register_plugin_script
     )
     ctfd_decorators_mod.authed_only = fake_authed_only  # type: ignore[attr-defined]
     ctfd_user_mod.get_current_user = fake_get_current_user  # type: ignore[attr-defined]
@@ -147,6 +161,10 @@ class TestCTFdPlugin(unittest.TestCase):
         bp = app.blueprints[0]
         self.assertEqual(bp.name, "ctfbasis_sso")
         self.assertEqual(len(bp.routes), 1)
+        self.assertEqual(state["asset_dirs"], [(app, "/plugins/ctfbasis_sso/assets/")])
+        self.assertEqual(state["scripts"], ["/plugins/ctfbasis_sso/assets/open_new_tab.js"])
+        asset_file = PLUGIN_ROOT / "ctfbasis_sso" / "assets" / "open_new_tab.js"
+        self.assertTrue(asset_file.is_file(), "open_new_tab.js asset must exist")
 
         rule, methods, view_func = bp.routes[0]
         self.assertEqual(rule, "/ctfbasis/login")

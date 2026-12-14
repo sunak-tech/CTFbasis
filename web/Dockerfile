@@ -1,8 +1,6 @@
-# NEXT_PUBLIC_API_BASE_URL はビルド時に client bundle へ埋め込まれる
-# (Next.jsの仕様上、NEXT_PUBLIC_* はbuild timeにしか注入できない)。
-# そのため環境(dev/staging/prod)ごとに --build-arg を変えて再ビルドが必要な
-# 方式である。ランタイム注入(起動時に環境変数を切り替える)へ変更したい場合は
-# 別途対応が必要。
+# NEXT_PUBLIC_API_BASE_URL を空文字（既定）でビルドすると、同一オリジン (/api) 経由で
+# API を呼び出す環境非依存の共通イメージになる（Traefik が /api を challenge-api へ転送）。
+# 別オリジンの API を直接叩く構成にする場合のみ --build-arg で指定してビルドすること。
 
 FROM node:20-alpine AS deps
 WORKDIR /app

@@ -6,8 +6,12 @@ from .signer import build_sso_url
 
 
 def load(app) -> None:
-    """Register the CTFbasis SSO Blueprint and navbar entry in CTFd."""
-    from CTFd.plugins import register_user_page_menu_bar
+    """Register the CTFbasis SSO Blueprint, assets, and navbar entry in CTFd."""
+    from CTFd.plugins import (
+        register_plugin_assets_directory,
+        register_plugin_script,
+        register_user_page_menu_bar,
+    )
     from CTFd.utils.decorators import authed_only
     from CTFd.utils.user import get_current_user
     from flask import Blueprint, abort, redirect, request
@@ -41,6 +45,9 @@ def load(app) -> None:
         return response
 
     app.register_blueprint(bp)
+
+    register_plugin_assets_directory(app, base_path="/plugins/ctfbasis_sso/assets/")
+    register_plugin_script("/plugins/ctfbasis_sso/assets/open_new_tab.js")
 
     menu_title = os.environ.get("CTFBASIS_MENU_TITLE", "Instances").strip() or "Instances"
     register_user_page_menu_bar(title=menu_title, route="/ctfbasis/login")
