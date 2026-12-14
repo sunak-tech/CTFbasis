@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { login } from "@/lib/auth";
+import { fetchAuthConfig, login } from "@/lib/auth";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -11,6 +11,21 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [allowSelfRegister, setAllowSelfRegister] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAuthConfig()
+      .then((cfg) => {
+        if (!cancelled) setAllowSelfRegister(cfg.allow_self_register);
+      })
+      .catch(() => {
+        if (!cancelled) setAllowSelfRegister(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -72,12 +87,14 @@ export default function LoginPage() {
           {submitting ? "ログイン中..." : "ログイン"}
         </button>
 
-        <p className="text-center text-sm text-black/60 dark:text-white/60">
-          アカウントをお持ちでない方は
-          <Link href="/register" className="text-blue-600 underline dark:text-blue-400">
-            こちら
-          </Link>
-        </p>
+        {allowSelfRegister === true && (
+          <p className="text-center text-sm text-black/60 dark:text-white/60">
+            アカウントをお持ちでない方は
+            <Link href="/register" className="text-blue-600 underline dark:text-blue-400">
+              こちら
+            </Link>
+          </p>
+        )}
       </form>
     </div>
   );

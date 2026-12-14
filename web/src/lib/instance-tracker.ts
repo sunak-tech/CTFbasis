@@ -23,6 +23,11 @@ export function forgetInstance(instanceId: string): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(known));
 }
 
+export function clearKnownInstances(): void {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(STORAGE_KEY);
+}
+
 export function listKnownInstances(): KnownInstance[] {
   if (typeof window === "undefined") return [];
   try {

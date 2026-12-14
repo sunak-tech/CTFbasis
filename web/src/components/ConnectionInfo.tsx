@@ -35,12 +35,18 @@ export function ConnectionInfo({ instance }: { instance: Instance }) {
     return (
       <div className="space-y-1">
         <p className="text-sm font-medium">接続先</p>
-        <code className="block rounded bg-black/5 px-2 py-1 text-sm dark:bg-white/10">
-          nc {instance.connHost} {instance.connPort}
-        </code>
-        <p className="text-xs text-black/50 dark:text-white/50">
-          詳しくはCTFdの問題文を確認してください。
-        </p>
+        {instance.connHost && instance.connPort ? (
+          <>
+            <code className="block rounded bg-black/5 px-2 py-1 text-sm dark:bg-white/10">
+              nc {instance.connHost} {instance.connPort}
+            </code>
+            <p className="text-xs text-black/50 dark:text-white/50">
+              詳しくはCTFdの問題文を確認してください。
+            </p>
+          </>
+        ) : (
+          <p className="text-sm text-black/60 dark:text-white/60">準備中です。</p>
+        )}
       </div>
     );
   }
@@ -49,12 +55,18 @@ export function ConnectionInfo({ instance }: { instance: Instance }) {
   return (
     <div className="space-y-2">
       <p className="text-sm font-medium">接続先</p>
-      <code className="block rounded bg-black/5 px-2 py-1 text-sm dark:bg-white/10">
-        ssh {instance.sshUsername ?? "<username>"}@{instance.connHost} -p {instance.connPort}
-      </code>
-      <p className="text-xs text-black/50 dark:text-white/50">
-        詳しくはCTFdの問題文を確認してください。
-      </p>
+      {instance.connHost && instance.connPort ? (
+        <>
+          <code className="block rounded bg-black/5 px-2 py-1 text-sm dark:bg-white/10">
+            ssh {instance.sshUsername ?? "<username>"}@{instance.connHost} -p {instance.connPort}
+          </code>
+          <p className="text-xs text-black/50 dark:text-white/50">
+            詳しくはCTFdの問題文を確認してください。
+          </p>
+        </>
+      ) : (
+        <p className="text-sm text-black/60 dark:text-white/60">準備中です。</p>
+      )}
       {instance.sshUsername && instance.sshPassword ? (
         <div className="rounded border border-amber-300 bg-amber-50 p-2 text-sm dark:border-amber-700 dark:bg-amber-950/40">
           <p>

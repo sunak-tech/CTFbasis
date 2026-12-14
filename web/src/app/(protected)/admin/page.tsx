@@ -48,6 +48,9 @@ export default function AdminDashboardPage() {
   const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
   const [roleMessage, setRoleMessage] = useState<string | null>(null);
 
+  const [destroyingInstanceId, setDestroyingInstanceId] = useState<string | null>(null);
+  const [instanceMessage, setInstanceMessage] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -123,6 +126,32 @@ export default function AdminDashboardPage() {
     }
   }
 
+  async function handleForceDestroy(inst: Instance) {
+    const challengeName = challengeTitleById.get(inst.challengeId) ?? inst.challengeId;
+    const username = usernameById.get(inst.userId) ?? inst.userId;
+    if (
+      !window.confirm(
+        `インスタンス (${inst.id.slice(0, 8)}… / ${challengeName} / ${username}) を強制破棄しますか？`,
+      )
+    ) {
+      return;
+    }
+    setDestroyingInstanceId(inst.id);
+    setInstanceMessage(null);
+    setError(null);
+    try {
+      await apiFetch(`/api/admin/instances/${inst.id}`, {
+        method: "DELETE",
+      });
+      setInstanceMessage(`インスタンス ${inst.id.slice(0, 8)}… を強制破棄しました`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "強制破棄に失敗しました");
+    } finally {
+      setDestroyingInstanceId(null);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -153,6 +182,9 @@ export default function AdminDashboardPage() {
       )}
       {roleMessage && (
         <p className="text-sm text-green-700 dark:text-green-400">{roleMessage}</p>
+      )}
+      {instanceMessage && (
+        <p className="text-sm text-green-700 dark:text-green-400">{instanceMessage}</p>
       )}
 
       {/* 統計サマリー */}
@@ -272,33 +304,51 @@ export default function AdminDashboardPage() {
                   <th className="px-3 py-2">接続先</th>
                   <th className="px-3 py-2">有効期限</th>
                   <th className="px-3 py-2">Instance ID</th>
+                  <th className="px-3 py-2">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/10 dark:divide-white/10">
-                {instances.map((inst) => (
-                  <tr key={inst.id}>
-                    <td className="px-3 py-2">
-                      <InstanceStatusBadge phase={inst.phase} />
-                    </td>
-                    <td className="px-3 py-2">
-                      {challengeTitleById.get(inst.challengeId) ?? (
-                        <span className="font-mono text-xs">{inst.challengeId}</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">
-                      {usernameById.get(inst.userId) ?? (
-                        <span className="font-mono text-xs">{inst.userId}</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs">{formatConnection(inst)}</td>
-                    <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
-                      {formatDateTime(inst.expiresAt)}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs text-black/60 dark:text-white/60">
-                      {inst.id.slice(0, 8)}…
-                    </td>
-                  </tr>
-                ))}
+                {instances.map((inst) => {
+                  const busy = destroyingInstanceId === inst.id;
+                  return (
+                    <tr key={inst.id}>
+                      <td className="px-3 py-2">
+                        <InstanceStatusBadge phase={inst.phase} />
+                      </td>
+                      <td className="px-3 py-2">
+                        {challengeTitleById.get(inst.challengeId) ?? (
+                          <span className="font-mono text-xs">{inst.challengeId}</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {usernameById.get(inst.userId) ?? (
+                          <span className="font-mono text-xs">{inst.userId}</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs">{formatConnection(inst)}</td>
+                      <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
+                        {formatDateTime(inst.expiresAt)}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs text-black/60 dark:text-white/60">
+                        {inst.id.slice(0, 8)}…
+                      </td>
+                      <td className="px-3 py-2">
+                        {inst.phase !== "terminated" ? (
+                          <button
+                            type="button"
+                            onClick={() => handleForceDestroy(inst)}
+                            disabled={busy}
+                            className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/40"
+                          >
+                            {busy ? "破棄中..." : "強制破棄"}
+                          </button>
+                        ) : (
+                          <span className="text-xs text-black/40 dark:text-white/40">-</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

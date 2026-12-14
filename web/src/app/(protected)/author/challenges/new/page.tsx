@@ -3,7 +3,14 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { apiFetch, ApiError } from "@/lib/api-client";
-import { CHALLENGE_TYPES, DIFFICULTIES, type ApiChallenge, type CreateChallengeRequest } from "@/lib/types";
+import {
+  CHALLENGE_TYPES,
+  DIFFICULTIES,
+  RUNTIME_CLASSES,
+  type ApiChallenge,
+  type CreateChallengeRequest,
+  type RuntimeClass,
+} from "@/lib/types";
 
 export default function NewChallengePage() {
   const router = useRouter();
@@ -13,6 +20,7 @@ export default function NewChallengePage() {
     category: "",
     difficulty: "easy",
     type: "web_shared",
+    runtime_class: "",
   });
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -99,6 +107,21 @@ export default function NewChallengePage() {
               ))}
             </select>
           </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="text-sm font-medium">RuntimeClass</label>
+          <select
+            value={form.runtime_class ?? ""}
+            onChange={(e) => setForm({ ...form, runtime_class: e.target.value as RuntimeClass })}
+            className="w-full rounded border border-black/15 px-3 py-2 dark:border-white/20 dark:bg-black"
+          >
+            {RUNTIME_CLASSES.map((rc) => (
+              <option key={rc || "default"} value={rc}>
+                {rc === "" ? "既定（クラスタデフォルト）" : rc}
+              </option>
+            ))}
+          </select>
         </div>
 
         {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}

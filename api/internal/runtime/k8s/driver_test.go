@@ -1146,3 +1146,99 @@ func TestDriver_WebRequireNonRootToggle(t *testing.T) {
 		})
 	}
 }
+
+func TestDriver_NamespacePSAndCTFTypeLabels(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name          string
+		challengeType runtime.ChallengeType
+		instanceID    string
+		challengeID   string
+		internalPort  int
+		nodePort      int
+		wantNamespace string
+		wantCTFType   string
+	}{
+		{
+			name:          "web_shared sets ctf/type=shared and PSA baseline on ctf-shared",
+			challengeType: runtime.TypeWebShared,
+			instanceID:    "chall-shared-1",
+			challengeID:   "chall-shared-1",
+			internalPort:  8080,
+			wantNamespace: sharedNamespace,
+			wantCTFType:   "shared",
+		},
+		{
+			name:          "web_private sets ctf/type=per-user-web and PSA baseline",
+			challengeType: runtime.TypeWebPrivate,
+			instanceID:    "ns-webpriv-1",
+			challengeID:   "chall-webpriv-1",
+			internalPort:  8000,
+			wantNamespace: "inst-ns-webpriv-1",
+			wantCTFType:   "per-user-web",
+		},
+		{
+			name:          "pwn sets ctf/type=per-user-pwn and PSA baseline",
+			challengeType: runtime.TypePwn,
+			instanceID:    "ns-pwn-1",
+			challengeID:   "chall-pwn-1",
+			internalPort:  9999,
+			nodePort:      30400,
+			wantNamespace: "inst-ns-pwn-1",
+			wantCTFType:   "per-user-pwn",
+		},
+		{
+			name:          "ssh sets ctf/type=per-user-ssh and PSA baseline",
+			challengeType: runtime.TypeSSH,
+			instanceID:    "ns-ssh-1",
+			challengeID:   "chall-ssh-1",
+			internalPort:  22,
+			nodePort:      32200,
+			wantNamespace: "inst-ns-ssh-1",
+			wantCTFType:   "per-user-ssh",
+		},
+		{
+			name:          "boot2root sets ctf/type=per-user-ssh and PSA baseline",
+			challengeType: runtime.TypeBoot2Root,
+			instanceID:    "ns-b2r-1",
+			challengeID:   "chall-b2r-1",
+			internalPort:  22,
+			nodePort:      32201,
+			wantNamespace: "inst-ns-b2r-1",
+			wantCTFType:   "per-user-ssh",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, client, _ := newTestDriver(nil)
+
+			_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+				InstanceID:     tc.instanceID,
+				UserID:         "user-psa-1",
+				ChallengeID:    tc.challengeID,
+				ChallengeType:  tc.challengeType,
+				Image:          "reg:5000/challenges/test@sha256:6666666666666666666666666666666666666666666666666666666666666666",
+				InternalPort:   tc.internalPort,
+				NodePort:       tc.nodePort,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			})
+			if err != nil {
+				t.Fatalf("Spawn(%s) failed: %v", tc.challengeType, err)
+			}
+
+			ns, err := client.CoreV1().Namespaces().Get(ctx, tc.wantNamespace, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get namespace %q: %v", tc.wantNamespace, err)
+			}
+			if got := ns.Labels["ctf/type"]; got != tc.wantCTFType {
+				t.Fatalf("namespace %q label ctf/type = %q, want %q", tc.wantNamespace, got, tc.wantCTFType)
+			}
+			if got := ns.Labels["pod-security.kubernetes.io/enforce"]; got != "baseline" {
+				t.Fatalf("namespace %q label pod-security.kubernetes.io/enforce = %q, want %q", tc.wantNamespace, got, "baseline")
+			}
+		})
+	}
+}

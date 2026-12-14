@@ -356,6 +356,27 @@ func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userI
 	return s.destroyInstance(ctx, instance)
 }
 
+// ForceDestroyInstance は管理者が所有者を問わず指定インスタンスを強制破棄する。
+// UUID 不正は ErrInvalidInput、不存在は ErrInstanceNotFound、既に terminated なら no-op。
+func (s *InstanceService) ForceDestroyInstance(ctx context.Context, instanceID string) error {
+	instanceUUID, err := uuid.Parse(instanceID)
+	if err != nil {
+		return fmt.Errorf("%w: invalid instance id", ErrInvalidInput)
+	}
+
+	instance, err := s.db.Queries.GetInstance(ctx, instanceUUID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInstanceNotFound
+		}
+		return fmt.Errorf("get instance: %w", err)
+	}
+	if instance.Phase == "terminated" {
+		return nil // 既に破棄済みなら冪等に no-op
+	}
+	return s.destroyInstance(ctx, instance)
+}
+
 // destroyInstance は所有者チェック済みの（あるいは cleanup worker のように
 // 所有者チェックが不要な）インスタンスの破棄本体。DestroyInstance と
 // DestroyExpiredInstances の両方から呼ばれる共通ロジック。

@@ -13,6 +13,7 @@ func clearTestEnv(t *testing.T) {
 		"INGRESS_URL_SCHEME",
 		"INGRESS_PUBLIC_PORT",
 		"NODEPORT_EXTERNAL_TRAFFIC_POLICY",
+		"COOKIE_SECURE",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -157,5 +158,64 @@ func TestLoad_DebugAllowsDefaultsAndChecksIngressNodePortDefaults(t *testing.T) 
 	}
 	if cfg.NodePortExternalTrafficPolicy != "Local" {
 		t.Fatalf("NodePortExternalTrafficPolicy = %q, want %q", cfg.NodePortExternalTrafficPolicy, "Local")
+	}
+}
+
+func TestLoad_CookieSecureDefaultsAndOverrides(t *testing.T) {
+	const (
+		validJWTSecret = "0123456789abcdef0123456789abcdef"
+		validInternal  = "fedcba9876543210fedcba9876543210"
+	)
+
+	tests := []struct {
+		name         string
+		debug        string
+		cookieSecure string
+		want         bool
+	}{
+		{
+			name:         "unset defaults to true when DEBUG=false",
+			debug:        "false",
+			cookieSecure: "",
+			want:         true,
+		},
+		{
+			name:         "unset defaults to false when DEBUG=true",
+			debug:        "true",
+			cookieSecure: "",
+			want:         false,
+		},
+		{
+			name:         "explicit false overrides DEBUG=false",
+			debug:        "false",
+			cookieSecure: "false",
+			want:         false,
+		},
+		{
+			name:         "explicit true overrides DEBUG=true",
+			debug:        "true",
+			cookieSecure: "true",
+			want:         true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearTestEnv(t)
+			t.Setenv("DEBUG", tc.debug)
+			t.Setenv("JWT_SECRET", validJWTSecret)
+			t.Setenv("INTERNAL_API_TOKEN", validInternal)
+			if tc.cookieSecure != "" {
+				t.Setenv("COOKIE_SECURE", tc.cookieSecure)
+			}
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() unexpected error: %v", err)
+			}
+			if cfg.CookieSecure != tc.want {
+				t.Fatalf("CookieSecure = %v, want %v", cfg.CookieSecure, tc.want)
+			}
+		})
 	}
 }

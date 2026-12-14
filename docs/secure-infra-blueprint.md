@@ -1,10 +1,13 @@
 # CTFbasis 3層 Proxmox セキュアインフラ詳細設計書 & 段階構築 Runbook
 
-- **文書バージョン**: 1.0
-- **作成日**: 2026-12-07
+- **文書バージョン**: 1.1
+- **作成日**: 2026-12-07（最終同期: 2026-12-14）
 - **対象システム**: CTFbasis（CTFd 独立型 CTF チャレンジ配布・動的インスタンス管理基盤）
 - **関連ドキュメント**:
   - 実装計画書: [secure-infra-implementation-plan.md](secure-infra-implementation-plan.md)
+  - 作問ガイド（コンテナ制約・`WEB_REQUIRE_NON_ROOT`）: [challenge-authoring-guide.md](challenge-authoring-guide.md)
+  - CTFd SSO 契約仕様（HMAC + Redis `nonce`）: [ctfd-sso-contract.md](ctfd-sso-contract.md)
+  - ローカル `k3d` 境界検証手順書: [local-k3d-verification.md](local-k3d-verification.md)
   - 現状調査・セキュリティ監査レポート: [history/status-and-security-audit.md](history/status-and-security-audit.md)
   - リポジトリ横断 整合性・リスク監査レポート: [repo-consistency-audit-2026-12-11.md](repo-consistency-audit-2026-12-11.md)
 
@@ -16,8 +19,8 @@
 2. [Proxmox VE 3層クラスタ + CTFd VM スペック & ノード設計表](#2-proxmox-ve-3層クラスタ--ctfd-vm-スペック--ノード設計表)
 3. [Proxmox Firewall ルール表 & 外部公開・ドメイン分離設計](#3-proxmox-firewall-ルール表--外部公開ドメイン分離設計)
 4. [Zot OCI Registry + cert-manager 内部 Root CA & Worker registries.yaml 設定](#4-zot-oci-registry--cert-manager-内部-root-ca--worker-registriesyaml-設定)
-5. [サンドボックス・CNI・Admission・脅威検知設定例](#5-サンドボックスcniadmission脅威検知設定例)
-6. [ArgoCD 移行前提の IaC ディレクトリ構成](#6-argocd-移行前提の-iac-ディレクトリ構成)
+5. [サンドボックス・CNI・Admission・監視設定例](#5-サンドボックスcniadmission監視設定例)
+6. [IaC ディレクトリ構成・2段階 Helmfile・ArgoCD（任意オプション）](#6-iac-ディレクトリ構成2段階-helmfileargocd任意オプション)
 7. [Phase 1 〜 Phase 6 段階構築手順書（Runbook）& 検証チェックリスト](#7-phase-1--phase-6-段階構築手順書runbook-検証チェックリスト)
 8. [付録: ローカル dev-k3d 互換設定 & 環境変数リファレンス](#8-付録-ローカル-dev-k3d-互換設定--環境変数リファレンス)
 
@@ -31,7 +34,7 @@
 
 1. **特権境界の完全分離**: CTFd（スコアボード）・Control Plane・運営システム（DB / API / Zot Registry）・問題実行ノードを Proxmox VM レベルで物理的に分離し、`/var/run/docker.sock` を一切使用しない。
 2. **単一防御の破綻を前提とした多層封じ込め**: Pwn 問題での RCE → コンテナ脱出 → Worker VM の root 奪取という最悪の連鎖を想定し、各層（アプリケーション / サンドボックス / CNI / Kubernetes API / ハイパーバイザ）で独立した遮断境界を設ける。
-3. **実践的クラウドネイティブ運用とローカル開発互換の両立**: 本番は Proxmox 上の 3 層 k3s + Cilium + gVisor + Zot + Tetragon で堅牢化し、ローカル開発環境（`dev-k3d`）では環境変数切替のみでそのまま動作する設計とする。
+3. **実践的クラウドネイティブ運用とローカル開発互換の両立**: 本番は Proxmox 上の 3 層 k3s + Cilium + gVisor + Zot で堅牢化し、標準監視は超軽量構成（`metrics-server` + `/admin` + Cilium Hubble）を採用する（Prometheus/Grafana/Loki/Tetragon および ArgoCD は任意オプション）。ローカル開発環境（`dev-k3d` 擬似 3 層クラスタ）では Kustomize overlay と環境変数切替のみでそのまま動作する設計とする。
 
 ### 1.1 全体トポロジー図（Proxmox VE 3層 k3s クラスタ ＋ CTFd 別 VM）
 
@@ -61,17 +64,18 @@ flowchart TB
                     Web["web (Next.js)"]
                     API["challenge-api (Go/Echo :8080)<br/>・go-containerregistry (脱 docker.sock)<br/>・インスタンス別 HMAC-SHA256 トークン"]
                     DB[("PostgreSQL :5432")]
-                    Zot["Zot OCI Registry :5000 (TLS必須)<br/>・api-pusher: Push/Pull可<br/>・node-puller: Pull専用・_catalog禁止"]
+                    Redis[("Redis :6379<br/>(--requirepass / RateLimit / SSO nonce)")]
+                    Zot["Zot OCI Registry :5000 (TLS必須)<br/>・api-pusher: Push/Pull可<br/>・node-puller: Pull専用"]
                     CM["cert-manager<br/>(内部 Root CA)"]
                 end
-                subgraph NS_MON["Namespace: monitoring"]
-                    Obs["Prometheus + Grafana + Loki + Alloy<br/>+ Hubble UI (通信可視化)"]
+                subgraph NS_MON["Namespace: monitoring (任意オプション)"]
+                    Obs["標準: metrics-server + /admin + Hubble<br/>任意拡張: Prometheus + Grafana + Loki + Alloy"]
                 end
             end
 
             subgraph CHALL_VM["Tier 3: Challenge Worker VM群 (10.10.20.31-32 / ctf.io/pool=challenge:NoSchedule)"]
                 Kubelet["containerd + gVisor (runsc)<br/>・registries.yaml (内部CA + node-puller)<br/>・--pod-max-pids=256"]
-                Tet["Tetragon (eBPF 脱出・不審挙動検知)"]
+                Tet["Tetragon (任意オプション: eBPF 脱出検知)"]
                 subgraph NS_CHALL["Namespace: ctf-shared / inst-&lt;id&gt; (CiliumClusterwideNetworkPolicy 隔離)"]
                     WebPod["web_shared / web_private Pod<br/>(RuntimeClass: gvisor)"]
                     PwnPod["pwn Pod (1 User = 1 gVisor Pod)<br/>(UID 1000 socat / RO rootfs / 全Cap Drop)"]
@@ -108,7 +112,7 @@ flowchart LR
     L2["Layer 2: サンドボックス<br/>gVisor (runsc) 既定<br/>ユーザー空間カーネル隔離<br/>Kata / runc 問題別切替"]
     L3["Layer 3: クラスタ網 (CNI)<br/>Cilium eBPF + CCNP<br/>Pod間・RFC1918・メタデータ遮断<br/>SSH Egress :8080限定"]
     L4["Layer 4: Control Plane<br/>3層Taint / NodeRestriction<br/>ValidatingAdmissionPolicy<br/>PSA baseline + Zot RBAC"]
-    L5["Layer 5: ハイパーバイザ<br/>Proxmox Firewall (VM外側)<br/>Challenge VM ホワイトリスト<br/>Tetragon + Loki 監査検知"]
+    L5["Layer 5: ハイパーバイザ<br/>Proxmox Firewall (VM外側)<br/>Challenge VM ホワイトリスト<br/>標準Hubble / 任意Tetragon+Loki"]
 
     L1 --> L2 --> L3 --> L4 --> L5
 ```
@@ -119,10 +123,10 @@ flowchart LR
 | **Linux カーネル脆弱性によるコンテナ脱出** | Layer 2 (Sandbox) | 標準 `RuntimeClass: gvisor` (`runsc`) によりホストカーネルへの直接 syscall を遮断。必要に応じ問題ごとに `kata` / `runc` を選択可能 | 万一 gVisor/runc を突破し Challenge Worker VM の root を奪っても Layer 4/5 が制御 |
 | **Pod 内からの横展開（他問題・DB・Registry・LAN 探索）** | Layer 3 (Cilium / NetworkPolicy) | `CiliumClusterwideNetworkPolicy` (CCNP) による RFC1918 / `169.254.0.0/16` / Control-Plane 遮断。`inst-*` Namespace ごとの `NetworkPolicy`（SSH のみ `ctf-system` 内の `app: challenge-api` TCP `8080` を許可）。`ctf-system` 側 Ingress `NetworkPolicy` による二重防御 | VM 内 root 権限で Cilium eBPF プログラムを改ざん・無効化されても Layer 5 (Proxmox FW) が VM 外側で遮断 |
 | **SSH コンテナ内の `INTERNAL_API_TOKEN` 奪取による他インスタンス妨害** | Layer 1 (App / Auth) | インスタンス固有の派生トークン `HMAC-SHA256(INTERNAL_API_TOKEN, "ctfbasis-instance-v1:" + instanceID)` を注入し、API 側 `InstanceInternalToken` ミドルウェアで `:id` と定数時間検証 | 奪取したトークンは当該インスタンス ID 以外で常に `401 Unauthorized` |
-| **侵害された Challenge Worker からの k8s 権限昇格・他ノード侵害** | Layer 4 (Control Plane / Zot) | `NodeRestriction` により kubelet は自ノードの Pod 以外を変更不可。`ctf.io/pool=system:NoSchedule` / `control-plane:NoSchedule` により運営 Pod は Challenge VM に配置されない。Zot は `node-puller`（Pull 専用・`_catalog` 禁止）のため他問題一覧取得・イメージ改ざん不可 | 仮に Worker VM が完全侵害されても運営系 Pod・DB・他問題イメージ改ざん不可 |
-| **侵害された `challenge-api` による特権 Pod 作成・`kube-system` 改ざん** | Layer 4 (Admission) | `docker.sock` を完全撤廃（`go-containerregistry` 直接 Push）。`ValidatingAdmissionPolicy` (CEL) により `challenge-api` SA の操作先を `ctf-shared` / `inst-*` のみに限定し、`privileged` / `hostNetwork` / `hostPID` / `hostIPC` / `hostPath` を API Server レベルで拒否 | RBAC の限界を Admission 層で強制補完し、クラスタ乗っ取りを阻止 |
-| **悪意ある `player` による問題作成・巨大 tar DoS・自己登録乱用** | Layer 1 (App / API) | Challenge 作成・変更・公開・Artifact 登録系 6 エンドポイントを `RequireRoles("author", "admin")` で保護。`http.MaxBytesReader`（`MAX_ARTIFACT_MB`, 既定 `512` MB）で `413` 返却。本番は `ALLOW_SELF_REGISTER=false` で CTFd SSO のみに限定 | API ゲートウェイ層で不正リクエストを即座に拒否 |
-| **Challenge Worker VM 完全乗っ取り後の部内 LAN / Proxmox / CTFd 攻撃** | Layer 5 (Hypervisor / 検知) | **Proxmox Firewall**（VM 外側 vNIC でのホワイトリスト制御）が `:8006`・RFC1918 LAN・CTFd・PostgreSQL `:5432` を物理ホスト側で遮断。**Tetragon** が脱出試行・ホスト上不審プロセス実行を検知し、**Loki** にログ保全 | 被害を単一の Challenge Worker VM 内に局所化し、VM スナップショット復元または破棄再構築で迅速復旧 |
+| **侵害された Challenge Worker からの k8s 権限昇格・他ノード侵害** | Layer 4 (Control Plane / Zot) | `NodeRestriction` により kubelet は自ノードの Pod 以外を変更不可。`ctf.io/pool=system:NoSchedule` / `control-plane:NoSchedule` と VAP `require-system-pool-selector` により運営 Pod は Challenge VM に配置されない。Zot は `node-puller`（`challenges/**` Pull 専用）のためイメージ改ざん・削除不可 | 仮に Worker VM が完全侵害されても運営系 Pod・DB・他問題イメージ改ざん不可 |
+| **侵害された `challenge-api` による特権 Pod 作成・`kube-system` 改ざん** | Layer 4 (Admission) | `docker.sock` を完全撤廃（`go-containerregistry` 直接 Push）。`ValidatingAdmissionPolicy` (CEL) により `challenge-api` SA の操作先を `ctf-shared` / `inst-*` のみに限定し（`restrict-challenge-api-scope`）、`privileged` / `hostNetwork` / `hostPID` / `hostIPC` / `hostPath` / `hostPort` / `procMount: Unmasked` / 危険 Capability を API Server レベルで拒否（`deny-privileged-challenge-pods`） | RBAC の限界を Admission 層で強制補完し、クラスタ乗っ取りを阻止 |
+| **悪意ある `player` による問題作成・巨大 tar DoS・自己登録/リプレイ/インスタンス枯渇** | Layer 1 (App / API) | Challenge 作成・変更・公開・Artifact 登録系 6 エンドポイントを `RequireRoles("author", "admin")` で保護。`http.MaxBytesReader`（`MAX_ARTIFACT_MB`, 既定 `512` MB）で `413` 返却。`MAX_INSTANCES_PER_USER`・`MAX_TOTAL_INSTANCES`（既定 `100`）と Redis レート制限（`--requirepass` 保護）でリソース枯渇を抑止。本番は `ALLOW_SELF_REGISTER=false`・`COOKIE_SECURE=true`（`HttpOnly` リフレッシュ Cookie）＋ CTFd SSO Redis `nonce` リプレイ防止 | API ゲートウェイ層で不正リクエスト・DoS・リプレイを即座に拒否 |
+| **Challenge Worker VM 完全乗っ取り後の部内 LAN / Proxmox / CTFd 攻撃** | Layer 5 (Hypervisor / 検知) | **Proxmox Firewall**（VM 外側 vNIC でのホワイトリスト制御）が `:8006`・RFC1918 LAN・CTFd・PostgreSQL `:5432`・Redis `:6379` を物理ホスト側で遮断。標準で Cilium Hubble による通信 Drop 可視化を備え、任意オプションで **Tetragon** + **Loki** によるホスト異常検知・長期監査保全を追加可能 | 被害を単一の Challenge Worker VM 内に局所化し、VM スナップショット復元または破棄再構築で迅速復旧 |
 
 ### 1.3 バックエンド実装との連携契約（整合性仕様）
 
@@ -145,11 +149,15 @@ flowchart LR
 - **チャレンジタイプ別コンテナ `SecurityContext` プロファイル**:
   - 全タイプ共通: `automountServiceAccountToken: false`, `enableServiceLinks: false`, Pod `seccompProfile: RuntimeDefault`, `resources.limits.ephemeral-storage: 1Gi`
   - `pwn`: `runAsNonRoot: true` (`1000:1000`), `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `drop: ["ALL"]`（Add なし）, `/tmp` `emptyDir` (`64Mi`), `pwn-base` 非 root `socat`（`max-children=16`, `timeout=60s`）
-  - `web_shared` / `web_private`: `readOnlyRootFilesystem: false`, `allowPrivilegeEscalation: false`, `drop: ["ALL"]`, `add: ["NET_BIND_SERVICE"]`
+  - `web_shared` / `web_private`: `readOnlyRootFilesystem: false`, `allowPrivilegeEscalation: false`, `drop: ["ALL"]`, `add: ["NET_BIND_SERVICE"]`（既定は `WEB_REQUIRE_NON_ROOT=false`、`WEB_REQUIRE_NON_ROOT=true` を設定すると `runAsNonRoot: true` を強制。作問時のベースイメージ選択・ポート規約は [challenge-authoring-guide.md](challenge-authoring-guide.md) を参照）
   - `ssh`: `runAsNonRoot: false`, `readOnlyRootFilesystem: false`, `allowPrivilegeEscalation: false`, `drop: ["ALL"]`, `add: ["SETUID", "SETGID", "SYS_CHROOT", "CHOWN", "DAC_OVERRIDE", "FOWNER", "AUDIT_WRITE", "KILL", "NET_BIND_SERVICE"]`
   - `boot2root`: `ssh` と同一 + **`allowPrivilegeEscalation: true`**（SUID 昇格問題用）
+- **認証 Cookie・Redis・全体クォータ**:
+  - `refresh_token` は JSON レスポンスに含めず、`HttpOnly` Cookie（`ctfbasis_refresh_token`, `SameSite=Lax`, `Path=/api/auth`, `Secure: COOKIE_SECURE`）で配布する。`COOKIE_SECURE` 未設定時の既定は `!DEBUG`（本番 `true`、ローカル `dev-k3d` は `false`）。
+  - Redis（`k8s/apps/base/redis.yaml`）は `ctfbasis-secrets` の `REDIS_PASSWORD` が設定されている場合に `--requirepass "$REDIS_PASSWORD"` を自動有効化し、認証/起動レート制限と CTFd SSO `nonce` リプレイ防止（[ctfd-sso-contract.md](ctfd-sso-contract.md)）を担う。
+  - 全体の同時稼働インスタンス数は `MAX_TOTAL_INSTANCES`（既定 `100`、`0` で無制限）で制限し、クラスタ資源枯渇を防止する。
 - **NodePort トラフィック方針**:
-  - `pwn` (`30000-31000`) / `ssh`・`boot2root` (`32000-32767`) の NodePort Service はすべて **`externalTrafficPolicy: Local`** を設定し、不要なノード間転送を防ぎつつ参加者の実 IP を保持する。
+  - `pwn` (`30000-31000`) / `ssh`・`boot2root` (`32000-32767`) の NodePort Service は環境変数 `NODEPORT_EXTERNAL_TRAFFIC_POLICY`（既定 **`Local`**、外部 L4 LB なしの複数 Challenge Worker 構成では `Cluster` を選択可）に従う。
 
 ---
 
@@ -374,7 +382,7 @@ Cloudflare Tunnel の無料プランでは任意の生 TCP (`nc` / `ssh`) を一
 | 項目 | 設定値 | 設計理由 |
 |---|---|---|
 | 接続先ドメイン (`CONNECT_HOST`) | `play.challs-xxx.com` | Cloudflare DNS で **Proxy OFF（グレー雲 / DNS Only）** に設定しグローバル IP を返す |
-| ルーター転送範囲 | `TCP 30000-31000` (Pwn)<br/>`TCP 32000-32767` (SSH / Boot2Root)<br/>※一括ルールなら `TCP 30000-32767` | `k8s/traefik/traefik-custom.yaml` から衝突する `30000`/`32000` エントリポイントを削除済み。`31001-31999` は予約帯域とし基盤サービスを置かない |
+| ルーター転送範囲 | `TCP 30000-31000` (Pwn)<br/>`TCP 32000-32767` (SSH / Boot2Root)<br/>※一括ルールなら `TCP 30000-32767` | `k8s/platform/traefik/values.yaml` で不要な `30000`/`32000` エントリポイントを持たない構成。`31001-31999` は予約帯域とし基盤サービスを置かない |
 | 転送先 IP | **`k3s-chall-01` (`10.10.20.31`) のみ** | Control-Plane (`10.10.20.11`) や System Worker (`10.10.20.20`) には一切外部ポートを転送しない |
 | Service 設定 | `externalTrafficPolicy: Local` | 参加者の実送信元 IP を保持しつつ、対象 Pod が稼働する Challenge Worker のみで応答する |
 
@@ -391,7 +399,7 @@ Web 問題の XSS や同一サイト Cookie 汚染によって運営ポータル
 | 用途 | ドメイン例 | 配置・接続先 | Cookie / オリジン隔離 |
 |---|---|---|---|
 | **CTFd スコアボード** | `ctf.example.org` | `ctfd-vm` 上の専用 `cloudflared` → `http://localhost:8000` | CTFd 独自セッション |
-| **CTFbasis 運営ポータル (UI)** | `portal.example.org` | `k3s-sys-01` 上の `cloudflared` → Traefik → `web.ctf-system.svc.cluster.local:3000` | JWT (`localStorage`) は `portal.example.org` のみ |
+| **CTFbasis 運営ポータル (UI)** | `portal.example.org` | `k3s-sys-01` 上の `cloudflared` → Traefik → `web.ctf-system.svc.cluster.local:3000` | `access_token` は `portal.example.org` オリジン管理、`refresh_token` は `HttpOnly; SameSite=Lax; Path=/api/auth; Secure` Cookie（`COOKIE_SECURE=true`） |
 | **CTFbasis Backend API** | `api.example.org` | `k3s-sys-01` 上の `cloudflared` → Traefik → `challenge-api.ctf-system.svc.cluster.local:8080` | `ALLOWED_ORIGINS=https://portal.example.org` |
 | **Web 問題（共有・個人）** | `*.challs-xxx.com` (`BASE_DOMAIN=challs-xxx.com`)<br/>・共有: `web-<challengeID>.challs-xxx.com`<br/>・個人: `inst-<instanceID>.challs-xxx.com` | `k3s-sys-01` 上の `cloudflared` → Traefik → Cilium VXLAN → `ctf-shared` / `inst-*` Pod | 別 eTLD+1 のため `example.org` の Cookie・Storage へ一切干渉不可 |
 
@@ -500,7 +508,7 @@ spec:
 | ユーザー名 | 利用元 | 権限 | 備考 |
 |---|---|---|---|
 | `api-pusher` | `challenge-api` (`REGISTRY_PUSH_USERNAME`) | `challenges/**` に対する `read`, `create`, `update`, `delete` | `go-containerregistry` による tar 直接 Push 専用 |
-| `node-puller` | Challenge Worker (`registries.yaml`) | `challenges/**` に対する `read` のみ | Push / Delete 不可。さらに `_catalog` エンドポイントを遮断 |
+| `node-puller` | Challenge Worker (`registries.yaml`) | `challenges/**` に対する `read` のみ | Push / Delete 不可。Digest 固定参照（`@sha256:...`）で Pull |
 | （未認証 / その他） | — | `[]`（全拒否） | `defaultPolicy: []` / `anonymousPolicy: []` |
 
 #### `htpasswd` Secret 作成コマンド例
@@ -585,44 +593,10 @@ rm -f /tmp/zot-htpasswd
 }
 ```
 
-> [!WARNING]
-> **`/v2/_catalog` 一覧取得の完全遮断について**:
-> Zot の `accessControl` は `node-puller` に `challenges/**` の `read` を与えた場合、仕様上 `GET /v2/_catalog` でも `read` 可能なリポジトリ一覧を返す挙動となる。そのため、`node-puller` による他問題 ID の列挙を確実に防ぐには、**Zot の `accessControl`（Push/Delete 禁止 + UI/Search 無効化）に加え、以下のいずれかを必ず併用する**：
-> 1. **Cilium L7 `CiliumNetworkPolicy`**（推奨・下記 YAML）または軽量サイドカー（Nginx/Envoy）で、Challenge Worker からの `GET /v2/_catalog` および `GET /v2/*/tags/list` を `403 Forbidden` で拒否する。
-> 2. イメージ取得は `challenge-api` が DB に記録した **`<REGISTRY_URL>/challenges/<challengeID>@sha256:<digest>`**（Digest 直接指定）で行うため、kubelet / containerd は `/v2/_catalog` や `/tags/list` を一切必要としない。
-
-#### Zot 用 `/v2/_catalog` & `/tags/list` 遮断プロキシ設定（HTTPS 終端サイドカー構成例）
-
-Zot 単体で HTTPS 終端している場合、L7 パス検査には TLS 終端プロキシ（同一 Pod 内の Nginx/Envoy サイドカー、または Cilium Envoy TLS Inspection）を前段に配置する。以下は Zot Pod 内の軽量 Nginx サイドカーで `zot-tls-secret` を終端し、バックエンドの Zot (`127.0.0.1:5001`) へ転送しつつ `/v2/_catalog` と `/tags/list` を無条件に `403 Forbidden` とする最小構成例である：
-
-```nginx
-# /etc/nginx/conf.d/zot-proxy.conf (Zot Pod 内サイドカーで :5000 TLS 終端 → 127.0.0.1:5001 Zot)
-server {
-    listen 5000 ssl;
-    ssl_certificate     /etc/zot/tls/tls.crt;
-    ssl_certificate_key /etc/zot/tls/tls.key;
-    ssl_protocols       TLSv1.2 TLSv1.3;
-    client_max_body_size 0;
-
-    # 全ユーザーからのリポジトリ一覧・タグ一覧の列挙を禁止（Digest 直接指定 Pull のみ運用）
-    location = /v2/_catalog {
-        return 403;
-    }
-    location ~ ^/v2/.+/tags/list$ {
-        return 403;
-    }
-
-    location / {
-        proxy_pass http://127.0.0.1:5001;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_buffering off;
-    }
-}
-```
-
 > [!NOTE]
-> Nginx サイドカーを使う場合、Zot `config.json` 側は `"address": "127.0.0.1"`, `"port": "5001"`（TLS ブロックを Nginx へ移譲）とし、Zot の `htpasswd` + `accessControl`（`api-pusher` と `node-puller` の Push/Pull RBAC）はそのまま有効に保つ。これにより **TLS 暗号化・Push/Pull 権限分離・`_catalog` 遮断** の 3 要件をすべて確実に満たせる。
+> **Zot のシンプル運用方針と `/v2/_catalog` について（`MED-15`）**:
+> 標準構成ではプロキシサイドカーを置かず、Zot 単体の **TLS + `htpasswd` + `accessControl`（`api-pusher` と `node-puller` の Push/Pull 分離 + `defaultPolicy: []` / `anonymousPolicy: []` + UI/Search 無効化）**、**Digest 固定イメージ参照 (`@sha256:<digest>`)**、および **`cnp-zot-node-pull.yaml`（チャレンジ Pod から Zot `:5000` への接続遮断）** の組み合わせでシンプルに運用する。
+> Zot の `accessControl` 仕様上、`challenges/**` の `read` を持つ `node-puller` 自体は `/v2/_catalog` や `/v2/*/tags/list` へアクセス可能だが、`node-puller` 認証情報は Challenge Worker VM の root のみが読める `/etc/rancher/k3s/registries.yaml` (`0600`) に閉じ込められている。万一 VM 侵害時の列挙まで厳格に遮断したい場合のみ、任意拡張として TLS 終端サイドカープロキシまたは Cilium Envoy L7 ポリシーを前段に追加する。
 
 #### Zot Helm `values.yaml`（`k8s/platform/zot/values.yaml`）
 
@@ -877,7 +851,7 @@ volumes:
 
 ---
 
-## 5. サンドボックス・CNI・Admission・脅威検知設定例
+## 5. サンドボックス・CNI・Admission・監視設定例
 
 ### 5.1 gVisor (`runsc`) containerd テンプレート & `RuntimeClass`
 
@@ -1106,9 +1080,10 @@ spec:
 
 #### (1) `ValidatingAdmissionPolicy` & `ValidatingAdmissionPolicyBinding` (`k8s/platform/policies/validating-admission-policy.yaml`)
 
-Kubernetes v1.30+ 標準の CEL 式を用い、以下 2 系統のガードレールを kube-apiserver レベルで強制する：
+Kubernetes v1.30+ 標準の CEL 式を用い、以下 3 系統のガードレールを kube-apiserver レベルで強制する：
 1. **`restrict-challenge-api-scope`**: `system:serviceaccount:ctf-system:challenge-api` が作成・更新・削除できるリソースを `ctf-shared` / `inst-*` Namespace（および `inst-*` Namespace 自体）のみに制限し、`kube-system` や `ctf-system` の改ざんを防ぐ。
-2. **`deny-unsafe-challenge-pods`**: `ctf-shared` および `inst-*` Namespace 内で `privileged: true`、`hostNetwork`、`hostPID`、`hostIPC`、`hostPath` ボリュームを持つ Pod / Deployment の作成を無条件に拒否する。
+2. **`deny-privileged-challenge-pods`**: `ctf-shared` および `inst-*` Namespace 内で `privileged: true`、`hostNetwork`、`hostPID`、`hostIPC`、`hostPath` ボリューム、`automountServiceAccountToken != false`、`hostPort`、`procMount: Unmasked`、および危険な Capability（`ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`, `DAC_READ_SEARCH` および `CAP_*` 表記）の追加を持つ Pod / Deployment 等を無条件に拒否する。
+3. **`require-system-pool-selector`**: `ctf-system` Namespace 内の全 Pod に `spec.nodeSelector['ctf.io/pool'] == 'system'` を必須化し、運営系ワークロードが他ティアへフォールバック配置されることを防ぐ。
 
 ```yaml
 # ポリシー1: challenge-api ServiceAccount の操作スコープを ctf-shared / inst-* に限定
@@ -1146,13 +1121,14 @@ metadata:
   name: restrict-challenge-api-scope-binding
 spec:
   policyName: restrict-challenge-api-scope
-  validationActions: ["Deny"]
+  validationActions:
+    - Deny
 ---
 # ポリシー2: 問題 Namespace (ctf-shared / inst-*) 内の危険な Pod 設定を拒否
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: deny-unsafe-challenge-pods
+  name: deny-privileged-challenge-pods
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -1195,19 +1171,65 @@ spec:
         has(variables.podSpec.automountServiceAccountToken) &&
         variables.podSpec.automountServiceAccountToken == false
       message: "automountServiceAccountToken must be explicitly set to false in challenge namespaces"
+    - expression: >
+        variables.allContainers.all(c,
+          !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))
+      message: "hostPort is forbidden in challenge namespaces"
+    - expression: >
+        variables.allContainers.all(c,
+          !(has(c.securityContext) && has(c.securityContext.procMount) && c.securityContext.procMount == 'Unmasked'))
+      message: "procMount: Unmasked is forbidden in challenge namespaces"
+    - expression: >
+        variables.allContainers.all(c,
+          !has(c.securityContext) ||
+          !has(c.securityContext.capabilities) ||
+          !has(c.securityContext.capabilities.add) ||
+          c.securityContext.capabilities.add.all(cap,
+            !(cap in ['ALL', 'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_READ_SEARCH', 'CAP_SYS_ADMIN', 'CAP_NET_ADMIN', 'CAP_SYS_PTRACE', 'CAP_SYS_MODULE', 'CAP_DAC_READ_SEARCH'])))
+      message: "dangerous capabilities (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, SYS_MODULE, DAC_READ_SEARCH, ALL) are forbidden in challenge namespaces"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: deny-unsafe-challenge-pods-binding
+  name: deny-privileged-challenge-pods-binding
 spec:
-  policyName: deny-unsafe-challenge-pods
-  validationActions: ["Deny"]
+  policyName: deny-privileged-challenge-pods
+  validationActions:
+    - Deny
+---
+# ポリシー3: ctf-system 内の全 Pod に ctf.io/pool=system nodeSelector を必須化
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: require-system-pool-selector
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: is-ctf-system-namespace
+      expression: "request.namespace == 'ctf-system'"
+  validations:
+    - expression: "has(object.spec.nodeSelector) && 'ctf.io/pool' in object.spec.nodeSelector && object.spec.nodeSelector['ctf.io/pool'] == 'system'"
+      message: "All Pods in ctf-system must explicitly set spec.nodeSelector['ctf.io/pool'] == 'system'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: require-system-pool-selector-binding
+spec:
+  policyName: require-system-pool-selector
+  validationActions:
+    - Deny
 ```
 
 #### (2) Pod Security Admission (PSA) 構成
 
-`ctf-shared` Namespace には標準 PSA ラベルを付与し、さらにクラスタ既定として `baseline` を適用する（`restricted` を全問題へ一律強制すると `ssh` / `boot2root` が root の `sshd` や `allowPrivilegeEscalation: true` を使えなくなるため、クラスタ/Namespace 共通は `baseline`、タイプ別の厳格プロファイルは `k8s/driver.go` + `ValidatingAdmissionPolicy` で強制する）。
+`ctf-shared` Namespace（`k8s/apps/base/namespaces.yaml` および `driver.go:ensureNamespace` の双方）および `driver.go` が動的作成する全 `inst-*` Namespace には `pod-security.kubernetes.io/enforce: baseline` ラベルを付与する（`restricted` を全問題へ一律強制すると `ssh` / `boot2root` が root の `sshd` や `allowPrivilegeEscalation: true` を使えなくなるため、Namespace 共通は `baseline`、タイプ別の厳格プロファイルは `k8s/driver.go` + `ValidatingAdmissionPolicy` で強制する）。
 
 ```yaml
 apiVersion: v1
@@ -1270,9 +1292,14 @@ roleRef:
   name: challenge-api-runtime
 ```
 
-### 5.4 Tetragon `TracingPolicy` & Prometheus / Grafana / Loki / Alloy 監視構成
+### 5.4 監視・脅威検知構成（標準: 超軽量構成 ／ 任意オプション: Tetragon・Prometheus・Grafana・Loki）
 
-#### (1) Tetragon Helm `values.yaml` (`k8s/platform/tetragon/values.yaml`)
+> [!NOTE]
+> **標準構成は超軽量運用（`metrics-server` + `/admin` + Cilium Hubble）**:
+> CTFbasis の標準デプロイでは、オンプレミス Proxmox VM のメモリ消費を抑えるため **k3s 内蔵 `metrics-server`（`kubectl top`）・CTFbasis 管理画面 `/admin`（稼働インスタンス監視・強制破棄）・Cilium Hubble（通信 Drop 可視化）** の 3 点で運用する。
+> 以下の **Tetragon / Prometheus / Grafana / Loki / Alloy は任意オプション（リポジトリ未配置の拡張テンプレート）** であり、RAM/ディスクに余裕がある大規模大会や長期監査ログ保全が必要な場合にのみ追加導入する。
+
+#### (1) 【任意オプション】Tetragon Helm `values.yaml` テンプレート例（未配置）
 
 ```yaml
 tetragon:
@@ -1288,7 +1315,7 @@ tolerations:
   - operator: Exists
 ```
 
-#### (2) Tetragon `TracingPolicy`（ホスト脱出・不審バイナリ実行・機密ファイルアクセス検知）
+#### (2) 【任意オプション】Tetragon `TracingPolicy` テンプレート例（ホスト脱出・不審バイナリ実行・機密ファイルアクセス検知）
 
 `k8s/platform/tetragon/tracing-policy-escape-detect.yaml`:
 
@@ -1362,7 +1389,7 @@ spec:
 > [!TIP]
 > gVisor (`runsc`) 配下のプロセスが発行するシステムコールは gVisor ユーザー空間カーネル内で処理されるため、ホスト Linux カーネルで `sys_setns` や `/etc/rancher/k3s/` へのアクセスが Tetragon に検知された場合、それは **「gVisor の外側（ホスト側または `runc` コンテナ）で異常挙動が発生した」** 極めて高信頼な侵害アラート（High Severity）として即座に通知できる。
 
-#### (3) Prometheus / Grafana / Loki / Alloy 監視構成 (`k8s/platform/monitoring/values.yaml`)
+#### (3) 【任意オプション】Prometheus / Grafana / Loki / Alloy 監視構成テンプレート例（未配置）
 
 すべての監視バックエンド（Prometheus, Grafana, Loki）は **Tier 2 System Worker (`ctf.io/pool=system`)** に固定配置し、ログ収集エージェント（**Grafana Alloy**）のみ DaemonSet として Challenge Worker にも展開する。これにより、**TTL 切れで自動削除された `inst-*` Pod のアクセスログ・クラッシュログ・Tetragon 検知ログを Loki に永続保全**できる。
 
@@ -1430,16 +1457,16 @@ prometheus-node-exporter:
 
 ---
 
-## 6. ArgoCD 移行前提の IaC ディレクトリ構成
+## 6. IaC ディレクトリ構成・2段階 Helmfile・ArgoCD（任意オプション）
 
-初期構築時は省メモリ運用（RAM 消費の抑止）のため `helmfile` および `kubectl apply -k` の CLI 駆動で適用しつつ、**将来 ArgoCD を導入した際にマニフェスト構造を一切改修せず `Application` 化できる** 2 層構成（`k8s/platform/` + `k8s/apps/`）を採用する。
+標準運用では省メモリ・シンプルさを優先し、基盤層（`k8s/platform/`）を **2 段階 `helmfile sync` + `kubectl apply -k`**、アプリ層（`k8s/apps/`）を **`kubectl apply -k`** の CLI 駆動で管理する。**ArgoCD は任意オプション** であり、導入する場合も **`k8s/apps/overlays/prod-proxmox`** と **`k8s/platform/policies/`** のみを GitOps 管理対象とし、初回ブートストラップ依存を持つ基盤 Helm チャート群とは責務を分離する。
 
-### 6.1 ターゲットディレクトリ構成
+### 6.1 実際のディレクトリ構成（リポジトリ同期済み）
 
 ```text
 k8s/
-├── platform/                              # クラスタ基盤アドオン（現: helmfile sync → 将来: ArgoCD Applications）
-│   ├── helmfile.yaml                      # 全基盤 Chart のバージョン・導入順序・values 定義
+├── platform/                              # クラスタ基盤アドオン（2段階 helmfile sync + policies）
+│   ├── helmfile.yaml                      # stage=base (cilium/cert-manager/traefik) & stage=registry (zot)
 │   ├── cilium/
 │   │   └── values.yaml                    # eBPF kube-proxy replacement + Hubble UI
 │   ├── cert-manager/
@@ -1448,43 +1475,59 @@ k8s/
 │   ├── traefik/
 │   │   └── values.yaml                    # Traefik v3 (System Worker 固定、30000/32000 ポートなし)
 │   ├── zot/
-│   │   ├── values.yaml                    # Zot OCI Registry (TLS + api-pusher/node-puller RBAC)
-│   │   └── zot-proxy-config.yaml          # _catalog / tags/list 遮断プロキシ設定 (ConfigMap)
-│   ├── policies/
-│   │   ├── kustomization.yaml             # ポリシー群の Kustomize エントリ
-│   │   ├── runtimeclass.yaml              # gvisor / runc / kata RuntimeClass
-│   │   ├── ccnp-challenge-isolation.yaml  # CiliumClusterwideNetworkPolicy
-│   │   ├── cnp-zot-node-pull.yaml         # CiliumNetworkPolicy (ノード containerd → Zot :5000 Pull 許可)
-│   │   └── validating-admission-policy.yaml # ValidatingAdmissionPolicy + Binding
-│   ├── tetragon/
-│   │   ├── values.yaml                    # Tetragon eBPF エージェント
-│   │   └── tracing-policy-escape-detect.yaml # 脱出・不審実行検知ポリシー
-│   └── monitoring/
-│       ├── prometheus-values.yaml         # kube-prometheus-stack
-│       ├── loki-values.yaml               # Loki (SingleBinary)
-│       └── alloy-values.yaml              # Grafana Alloy (DaemonSet ログ収集)
+│   │   └── values.yaml                    # Zot OCI Registry (TLS + api-pusher/node-puller RBAC + TCP Probe)
+│   ├── kube-system/
+│   │   └── local-path-config.yaml         # 3層 Taint 環境向け local-path-provisioner helperPod 固定設定
+│   └── policies/                          # ArgoCD 導入時の管理対象①
+│       ├── kustomization.yaml             # ポリシー群の Kustomize エントリ
+│       ├── runtimeclass.yaml              # gvisor / runc / kata RuntimeClass
+│       ├── ccnp-challenge-isolation.yaml  # CiliumClusterwideNetworkPolicy
+│       ├── cnp-zot-node-pull.yaml         # CiliumNetworkPolicy (ノード containerd → Zot :5000 Pull 許可)
+│       └── validating-admission-policy.yaml # 3系統の ValidatingAdmissionPolicy + Binding
+│   # ※ 任意オプション（標準では未配置）: tetragon/, monitoring/ (Prometheus/Grafana/Loki/Alloy)
 │
-└── apps/                                  # CTFbasis アプリ本体（Kustomize: 現 kubectl apply -k → 将来 ArgoCD）
+└── apps/                                  # CTFbasis アプリ本体（Kustomize）
     ├── base/
     │   ├── kustomization.yaml
-    │   ├── namespaces.yaml                # ctf-system, ctf-shared (PSA ラベル付)
+    │   ├── namespaces.yaml                # ctf-system, ctf-shared (PSA baseline ラベル付)
     │   ├── rbac.yaml                      # challenge-api ServiceAccount + 最小権限 ClusterRole
-    │   ├── postgres.yaml                  # PostgreSQL 16 (ClusterIP)
+    │   ├── postgres.yaml                  # PostgreSQL 16 (ClusterIP, Recreate, seccomp/securityContext硬化)
+    │   ├── redis.yaml                     # Redis 7 (--requirepass 対応, RateLimit / CTFd SSO nonce)
     │   ├── networkpolicy.yaml             # ctf-system / ctf-shared 隔離 NetworkPolicy
-    │   ├── challenge-api.yaml             # Go/Echo API (Zot TLS CA マウント, 非root)
-    │   └── web.yaml                       # Next.js フロントエンド
+    │   ├── challenge-api.yaml             # Go/Echo API (非root 65532, COOKIE_SECURE/WEB_REQUIRE_NON_ROOT等)
+    │   └── web.yaml                       # Next.js フロントエンド (非root 1001, /healthz Probe)
     └── overlays/
-        ├── dev-k3d/                       # ローカル 1 ノード k3d 開発環境用
-        │   ├── kustomization.yaml         # Taint 緩和, DEFAULT_RUNTIME_CLASS=none, REGISTRY_INSECURE=true
-        │   └── patch-env.yaml
-        └── prod-proxmox/                  # 本番 3 層 Proxmox k3s クラスタ用
-            ├── kustomization.yaml         # ctf.io/pool=system 固定, リソース本番化, ALLOW_SELF_REGISTER=false
-            ├── patch-system-placement.yaml
-            ├── cloudflared.yaml           # Cloudflare Tunnel (System Worker 固定)
-            └── ingressroutes.yaml         # portal.example.org / api.example.org IngressRoute
+        ├── dev-k3d/                       # ローカル擬似 3 層 k3d 開発環境用 (scripts/dev-cluster.sh)
+        │   ├── kustomization.yaml         # k3d-ctfbasis-reg:5000/ctfbasis/{api,web}:dev
+        │   ├── patch-dev.yaml             # 127.0.0.1.nip.io, DEFAULT_RUNTIME_CLASS=none, COOKIE_SECURE=false等
+        │   └── ingressroutes.yaml         # portal.127.0.0.1.nip.io / api.127.0.0.1.nip.io (dev隔離)
+        └── prod-proxmox/                  # 本番 3 層 Proxmox k3s クラスタ用（ArgoCD 導入時の管理対象②）
+            ├── kustomization.yaml         # イメージ固定タグ + base + cloudflared + ingressroutes
+            ├── patch-system-placement.yaml # 全 ctf-system Pod を ctf.io/pool=system に固定
+            ├── patch-prod-env.yaml        # Zot TLS CA マウント, ALLOW_SELF_REGISTER=false, gvisor等
+            ├── cloudflared.yaml           # Cloudflare Tunnel (System Worker 固定, 非root)
+            └── ingressroutes.yaml         # portal.example.org (/api 含む) / api.example.org IngressRoute
 ```
 
-### 6.2 `k8s/platform/helmfile.yaml` 構成例
+### 6.2 `k8s/platform/helmfile.yaml` と 2 段階ブートストラップ手順（`MED-14`）
+
+`zot` は起動時に `zot-tls-secret`（`internal-ca.yaml` により `cert-manager` が発行）と `zot-htpasswd` Secret の両方を必要とするため、単発 `helmfile sync` では初回デプロイ時に依存循環で `ContainerCreating` となる。これを防ぐため、`k8s/platform/helmfile.yaml` では各リリースに **`labels: { stage: base | registry }`** を付与し、以下の **2 段階ブートストラップ** で適用する。
+
+```bash
+# Stage 1: 基盤（Cilium / cert-manager / Traefik）を導入
+helmfile -f k8s/platform/helmfile.yaml -l stage=base sync
+
+# Stage 1.5: 内部 Root CA & Zot TLS 証明書発行 + Zot htpasswd Secret 作成
+kubectl create namespace ctf-system --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -f k8s/platform/cert-manager/internal-ca.yaml
+kubectl -n ctf-system wait --for=condition=Ready certificate/zot-tls-cert --timeout=120s
+# (§4.2 の手順で zot-htpasswd Secret を ctf-system に作成)
+
+# Stage 2: Zot OCI Registry を導入
+helmfile -f k8s/platform/helmfile.yaml -l stage=registry sync
+```
+
+`k8s/platform/helmfile.yaml` 実体抜粋:
 
 ```yaml
 repositories:
@@ -1496,14 +1539,12 @@ repositories:
     url: https://traefik.github.io/charts
   - name: project-zot
     url: https://zotregistry.dev/helm-charts
-  - name: prometheus-community
-    url: https://prometheus-community.github.io/helm-charts
-  - name: grafana
-    url: https://grafana.github.io/helm-charts
 
 releases:
   - name: cilium
     namespace: kube-system
+    labels:
+      stage: base
     chart: cilium/cilium
     version: "1.16.5"
     values:
@@ -1512,88 +1553,88 @@ releases:
   - name: cert-manager
     namespace: cert-manager
     createNamespace: true
+    labels:
+      stage: base
     chart: jetstack/cert-manager
     version: "v1.16.2"
-    needs: [kube-system/cilium]
+    needs:
+      - kube-system/cilium
     values:
       - ./cert-manager/values.yaml
 
   - name: traefik
     namespace: kube-system
+    labels:
+      stage: base
     chart: traefik/traefik
     version: "33.2.1"
-    needs: [kube-system/cilium]
+    needs:
+      - kube-system/cilium
     values:
       - ./traefik/values.yaml
 
   - name: zot
     namespace: ctf-system
     createNamespace: true
+    labels:
+      stage: registry
     chart: project-zot/zot
     version: "0.1.68"
-    needs: [cert-manager/cert-manager]
+    needs:
+      - cert-manager/cert-manager
     values:
       - ./zot/values.yaml
 
-  - name: tetragon
-    namespace: kube-system
-    chart: cilium/tetragon
-    version: "1.3.0"
-    needs: [kube-system/cilium]
-    values:
-      - ./tetragon/values.yaml
-
-  - name: kube-prometheus-stack
-    namespace: monitoring
-    createNamespace: true
-    chart: prometheus-community/kube-prometheus-stack
-    version: "67.4.0"
-    needs: [kube-system/cilium]
-    values:
-      - ./monitoring/prometheus-values.yaml
-
-  - name: loki
-    namespace: monitoring
-    chart: grafana/loki
-    version: "6.24.0"
-    needs: [monitoring/kube-prometheus-stack]
-    values:
-      - ./monitoring/loki-values.yaml
-
-  - name: alloy
-    namespace: monitoring
-    chart: grafana/alloy
-    version: "0.10.1"
-    needs: [monitoring/loki]
-    values:
-      - ./monitoring/alloy-values.yaml
+  # Optional add-ons (deferred): Tetragon eBPF runtime security, ArgoCD,
+  # and extended observability stack (kube-prometheus-stack, loki, alloy).
 ```
 
-### 6.3 将来 ArgoCD へ無改修移行する手順（App-of-Apps + Sync Wave）
+### 6.3 【任意オプション】ArgoCD 導入時の構成（`prod-proxmox` + `policies/` のみ管理）
 
-1. **ArgoCD の導入**（`argocd` Namespace、`nodeSelector: {ctf.io/pool: system}` + Toleration 付与）:
+ArgoCD は必須ではないが、本番運用で GitOps 自動同期を行いたい場合は、`argocd` Namespace（`nodeSelector: {ctf.io/pool: system}` + `NoSchedule` Toleration）へ導入し、**管理範囲を `k8s/platform/policies/` と `k8s/apps/overlays/prod-proxmox` の 2 つに限定**する（CNI / cert-manager / Zot の初回ブートストラップは 2 段階 Helmfile に留めることで安全かつシンプルに保てる）：
+
+1. **ArgoCD の導入**:
    ```bash
    kubectl create namespace argocd
-   helm install argocd argo/argo-cd -n argocd --set global.nodeSelector."ctf\.io/pool"=system
+   helm install argocd argo/argo-cd -n argocd \
+     --set global.nodeSelector."ctf\.io/pool"=system \
+     --set global.tolerations[0].key=ctf.io/pool \
+     --set global.tolerations[0].operator=Equal \
+     --set global.tolerations[0].value=system \
+     --set global.tolerations[0].effect=NoSchedule
    ```
 2. **秘密情報の分離（GitOps 対応）**:
-   - DB パスワード・JWT シークレット・`zot-htpasswd`・Cloudflare Tunnel トークンは Git へ直接置かず、**Sealed Secrets** または **External Secrets Operator**（もしくは事前作成済み Secret を `kustomization.yaml` の外部参照とする方式）を維持する。
-3. **Sync Wave による依存順の定義**:
-   - Wave `0`: `cilium`, `cert-manager`
-   - Wave `1`: `cert-manager/internal-ca.yaml`, `k8s/platform/policies/` (`RuntimeClass`, `CCNP`, `ValidatingAdmissionPolicy`)
-   - Wave `2`: `traefik`, `zot`, `tetragon`
-   - Wave `3`: `k8s/apps/overlays/prod-proxmox` (`postgres`, `challenge-api`, `web`, `cloudflared`)
-   - Wave `4`: `monitoring` (`kube-prometheus-stack`, `loki`, `alloy`)
-4. **ArgoCD `Application` 定義例（既存 `overlays/prod-proxmox` を無改修で参照）**:
+   - `ctfbasis-secrets`・`cloudflared-token`・`zot-htpasswd` は Git へ直接置かず、事前作成済み Secret 参照（または Sealed Secrets / External Secrets Operator）を維持する。
+3. **ArgoCD `Application` 定義例（既存マニフェストを無改修で参照）**:
 
 ```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ctfbasis-policies
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/sunak-tech/CTFbasis.git
+    targetRevision: main
+    path: k8s/platform/policies
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: ctfbasis-apps-prod
   namespace: argocd
   annotations:
-    argocd.argoproj.io/sync-wave: "3"
+    argocd.argoproj.io/sync-wave: "2"
 spec:
   project: default
   source:
@@ -1667,17 +1708,17 @@ spec:
    ```bash
    curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.31.4+k3s1" sh -s - agent
    ```
-3. **Cilium (eBPF CNI + kube-proxy 置換 + Hubble) インストール**:
+3. **基盤アドオン Stage 1（Cilium / cert-manager / Traefik）一括導入（2 段階 Helmfile の Stage 1）**:
    ```bash
-   helm repo add cilium https://helm.cilium.io/
-   helm repo update
-   helm upgrade --install cilium cilium/cilium \
-     --version 1.16.5 \
-     --namespace kube-system \
-     -f k8s/platform/cilium/values.yaml
+   helmfile -f k8s/platform/helmfile.yaml -l stage=base sync
    ```
+   （個別インストールする場合は `k8s/platform/cilium/values.yaml`・`cert-manager/values.yaml`・`traefik/values.yaml` を指定して `helm upgrade --install`）
 4. **CoreDNS / `local-path-provisioner` の System Worker 固定**:
-   - `coredns` と `local-path-provisioner` Deployment に `nodeSelector: {ctf.io/pool: system}` と `ctf.io/pool=system:NoSchedule` Toleration をパッチ適用し、Challenge Worker 上に基盤 Pod が載らないようにする。
+   - `k8s/platform/kube-system/local-path-config.yaml` を適用し、`local-path-provisioner` の動的 helper Pod も `ctf.io/pool=system` へ固定する：
+     ```bash
+     kubectl apply -f k8s/platform/kube-system/local-path-config.yaml
+     ```
+   - `local-path-provisioner` Deployment 自体にも `nodeSelector: {ctf.io/pool: system}` と `ctf.io/pool=system:NoSchedule` Toleration をパッチ適用し、Challenge Worker 上に基盤 Pod が載らないようにする（`coredns` は k3s 標準の control-plane Toleration で稼働）。
 
 #### Phase 2 検証チェックリスト
 - [ ] `kubectl get nodes -L ctf.io/pool` で `k3s-cp-01`, `k3s-sys-01` (`system`), `k3s-chall-01` (`challenge`) がすべて `Ready` になっている。
@@ -1690,40 +1731,18 @@ spec:
 ### Phase 3: `cert-manager` 内部 Root CA + Zot OCI Registry (TLS + RBAC) + `registries.yaml` 構成
 
 #### 作業手順
-1. **`cert-manager` インストール（System Worker 固定）**:
-   ```bash
-   helm repo add jetstack https://charts.jetstack.io && helm repo update
-   helm upgrade --install cert-manager jetstack/cert-manager \
-     --namespace cert-manager --create-namespace \
-     --version v1.16.2 \
-     --set crds.enabled=true \
-     --set nodeSelector."ctf\.io/pool"=system \
-     --set tolerations[0].key=ctf.io/pool \
-     --set tolerations[0].value=system \
-     --set tolerations[0].effect=NoSchedule \
-     --set webhook.nodeSelector."ctf\.io/pool"=system \
-     --set webhook.tolerations[0].key=ctf.io/pool \
-     --set webhook.tolerations[0].value=system \
-     --set webhook.tolerations[0].effect=NoSchedule \
-     --set cainjector.nodeSelector."ctf\.io/pool"=system \
-     --set cainjector.tolerations[0].key=ctf.io/pool \
-     --set cainjector.tolerations[0].value=system \
-     --set cainjector.tolerations[0].effect=NoSchedule
-   ```
+1. **Stage 1 (`stage=base`) の完了確認**:
+   - Phase 2 で実行した `helmfile -f k8s/platform/helmfile.yaml -l stage=base sync` により `cilium`・`cert-manager`・`traefik` が `Ready` であることを確認する（未実行の場合はここで実行）。
 2. **内部 Root CA & Zot TLS 証明書発行**:
    ```bash
    kubectl create namespace ctf-system --dry-run=client -o yaml | kubectl apply -f -
    kubectl apply -f k8s/platform/cert-manager/internal-ca.yaml
    kubectl -n ctf-system wait --for=condition=Ready certificate/zot-tls-cert --timeout=120s
    ```
-3. **Zot `htpasswd` Secret 作成 & Zot デプロイ**:
-   - §4.2 の手順で `zot-htpasswd` Secret を作成し、Zot をデプロイする：
+3. **Zot `htpasswd` Secret 作成 & Stage 2 (`stage=registry`) デプロイ**:
+   - §4.2 の手順で `zot-htpasswd` Secret を `ctf-system` Namespace に作成してから、2 段階 Helmfile の Stage 2 を実行する：
    ```bash
-   helm repo add project-zot https://zotregistry.dev/helm-charts && helm repo update
-   helm upgrade --install zot project-zot/zot \
-     --namespace ctf-system \
-     --version 0.1.68 \
-     -f k8s/platform/zot/values.yaml
+   helmfile -f k8s/platform/helmfile.yaml -l stage=registry sync
    ```
 4. **内部 CA 証明書の配布と Challenge Worker `registries.yaml` 構成**:
    - §4.3 の手順で `/etc/rancher/k3s/certs/ctf-internal-ca.crt` と `/etc/rancher/k3s/registries.yaml` (`chmod 600`) を全 Challenge Worker に配置し、`sudo systemctl restart k3s-agent` を実行する。
@@ -1733,8 +1752,7 @@ spec:
 - [ ] `k3s-chall-01` から CA 証明書指定で `curl --cacert /etc/rancher/k3s/certs/ctf-internal-ca.crt -u node-puller:<PASS> https://10.10.20.20:5000/v2/` が `200 OK` を返す。
 - [ ] 認証なしでの `curl --cacert ... https://10.10.20.20:5000/v2/` が `401 Unauthorized` になる。
 - [ ] `node-puller` で `POST https://10.10.20.20:5000/v2/challenges/test/blobs/uploads/`（Push 試行）を実行し、`403 Forbidden`（または `401`）で拒否される。
-- [ ] `node-puller` で `/v2/_catalog` へのアクセスが `403 Forbidden` で遮断される（§4.2 の L7/プロキシ遮断検証）。
-- [ ] `api-pusher` でテストイメージを Push し、Digest 参照で `k3s-chall-01` の `crictl pull zot.ctf-system.svc.cluster.local:5000/challenges/smoke@sha256:<digest>` が成功する。
+- [ ] `api-pusher` でテストイメージを Push し、Digest 参照で `k3s-chall-01` の `crictl pull zot.ctf-system.svc.cluster.local:5000/challenges/smoke@sha256:<digest>` が成功する（Phase 4 の `cnp-zot-node-pull.yaml` 適用後も維持されること）。
 
 ---
 
@@ -1764,26 +1782,27 @@ spec:
 
 #### Phase 4 検証チェックリスト
 - [ ] `gvisor` RuntimeClass 指定のテスト Pod を `ctf-shared` で起動し、`kubectl -n ctf-shared exec <pod> -- dmesg` で **`Starting gVisor...`** が出力され、`uname -r` がホストカーネルと異なる（gVisor 仮想カーネル）ことを確認。
-- [ ] `ctf-shared` に `privileged: true` または `hostPath` を含む Pod を `kubectl apply` し、`ValidatingAdmissionPolicy`（`deny-unsafe-challenge-pods`）により **Admission 拒否** されることを確認。
+- [ ] `ctf-shared` に `privileged: true`・`hostPath`・`hostPort`・`procMount: Unmasked`・危険 Capability（`SYS_ADMIN` 等）を含む Pod を `kubectl apply` し、`ValidatingAdmissionPolicy`（`deny-privileged-challenge-pods`）により **Admission 拒否** されることを確認。
+- [ ] `ctf-system` に `nodeSelector: {ctf.io/pool: system}` のない Pod を作成試行し、`require-system-pool-selector` により **拒否** されることを確認。
 - [ ] `challenge-api` ServiceAccount 権限（`--as=system:serviceaccount:ctf-system:challenge-api`）で `kube-system` への Deployment 作成を試行し、`restrict-challenge-api-scope` により **拒否** されることを確認。
 - [ ] `ctf-shared` のテスト Pod から Proxmox (`192.168.1.10:8006`), 部内 LAN, `169.254.169.254`, `postgres.ctf-system:5432`, `zot.ctf-system:5000` への接続がすべてタイムアウト/拒否されることを確認。
 
 ---
 
-### Phase 5: CTFbasis (`challenge-api`, `web`, `postgres`) + Cloudflare Tunnel + Traefik デプロイ & E2E セキュリティ検証
+### Phase 5: CTFbasis (`challenge-api`, `web`, `postgres`, `redis`) + Cloudflare Tunnel + Traefik デプロイ & E2E セキュリティ検証
 
 #### 作業手順
-1. **Traefik v3 デプロイ（System Worker 固定）**:
-   - `k8s/platform/traefik/values.yaml` で `ctf.io/pool=system` 配置と不要な `30000`/`32000` エントリポイント無効化を確認して Helm インストール。
+1. **Traefik v3 デプロイ確認（System Worker 固定）**:
+   - Phase 2 の `helmfile -f k8s/platform/helmfile.yaml -l stage=base sync` で `k8s/platform/traefik/values.yaml`（`ctf.io/pool=system` 固定・不要な `30000`/`32000` エントリポイントなし）が稼働していることを確認する。
 2. **本番 Secret の作成（Git 管理外・手動または外部 Secret 管理）**:
    - `ctf-system` Namespace に以下の 2 つの Secret を登録する：
-     - **`ctfbasis-secrets`**（8 キー）: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`（32 バイト以上・64 文字以上ランダム推奨）, `INTERNAL_API_TOKEN`（32 バイト以上・64 文字以上ランダム推奨）, `REGISTRY_PUSH_USERNAME` (`api-pusher`), `REGISTRY_PUSH_PASSWORD`, `CTFD_SSO_SECRET`
+     - **`ctfbasis-secrets`**（9 キー）: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`（設定すると `redis` が自動で `--requirepass` 認証を有効化）, `JWT_SECRET`（32 バイト以上・64 文字以上ランダム推奨）, `INTERNAL_API_TOKEN`（32 バイト以上・64 文字以上ランダム推奨）, `REGISTRY_PUSH_USERNAME` (`api-pusher`), `REGISTRY_PUSH_PASSWORD`, `CTFD_SSO_SECRET`（[ctfd-sso-contract.md](ctfd-sso-contract.md) 参照）
      - **`cloudflared-token`**（1 キー）: `TUNNEL_TOKEN`（Cloudflare Zero Trust Tunnel トークン）
 3. **CTFbasis アプリケーション本体 & NetworkPolicy デプロイ**:
    ```bash
    kubectl apply -k k8s/apps/overlays/prod-proxmox
    # DB マイグレーション適用確認（00001 〜 00003_security_hardening.sql）
-   kubectl -n ctf-system rollout status deploy/postgres deploy/challenge-api deploy/web deploy/cloudflared
+   kubectl -n ctf-system rollout status deploy/postgres deploy/redis deploy/challenge-api deploy/web deploy/cloudflared
    ```
 4. **ルーターのポートフォワード設定 & Cloudflare DNS 設定**:
    - ルーターで `TCP 30000-32767` → `10.10.20.31`（`k3s-chall-01`）のポート転送を有効化。
@@ -1811,7 +1830,10 @@ spec:
 
 ---
 
-### Phase 6: Prometheus / Grafana / Loki / Alloy / Tetragon 監視・検知導入と運用・ロールバック手順
+### Phase 6: 【任意オプション】Prometheus / Grafana / Loki / Alloy / Tetragon 拡張監視・検知導入と運用・ロールバック手順
+
+> [!NOTE]
+> **本 Phase は任意オプション**である。標準の本番構成では Phase 5 までで完結し、**k3s 内蔵 `metrics-server` + CTFbasis `/admin` 管理画面 + Cilium Hubble** による超軽量監視で運用する。以下の拡張スタック（マニフェストは §5.4 のテンプレートから作成）は、長期ログ保全やホスト eBPF 異常検知が追加で必要な場合にのみ導入すること。
 
 #### 作業手順
 1. **Tetragon 導入 & 脱出検知ポリシー適用**:
@@ -1866,37 +1888,51 @@ spec:
 
 ## 8. 付録: ローカル `dev-k3d` 互換設定 & 環境変数リファレンス
 
-### 8.1 ローカル `dev-k3d` 開発環境での互換設定
+### 8.1 ローカル `dev-k3d`（擬似 3 層クラスタ）互換設定
 
-開発者の PC 上（1 ノード k3d・gVisor 未導入・Taint なし・HTTP レジストリ）では、本番と同一のバイナリ・コードのまま `.env`（または `k8s/apps/overlays/dev-k3d/`）に以下の 4 項目を設定するだけで動作する：
+開発者の PC 上では `scripts/dev-cluster.sh` により **擬似 3 層 `k3d` クラスタ**（`server-0`: Control-Plane、`agent-0`: `ctf.io/pool=system`、`agent-1`: `ctf.io/pool=challenge:NoSchedule`、ローカルレジストリ `k3d-ctfbasis-reg:5000`）を作成し、本番と同一のバイナリ・ベースマニフェストに対して `k8s/apps/overlays/dev-k3d/patch-dev.yaml` + `ingressroutes.yaml` を適用するだけで動作する（手順詳細は [local-k3d-verification.md](local-k3d-verification.md) を参照）：
 
 ```dotenv
-# ローカル dev-k3d 互換設定
-DEFAULT_RUNTIME_CLASS=none          # RuntimeClassName フィールドを省略し標準 runc で起動
-CHALLENGE_NODE_POOL=                # 空文字にすることで NodeSelector / Toleration を付与しない
+# ローカル dev-k3d (擬似 3 層) 互換設定（k8s/apps/overlays/dev-k3d/patch-dev.yaml と同期）
+DEBUG=true
+COOKIE_SECURE=false                 # ローカル HTTP (nip.io:8080) で HttpOnly Cookie を送受信可能にする
+BASE_DOMAIN=127.0.0.1.nip.io
+CONNECT_HOST=127.0.0.1
+REGISTRY_URL=k3d-ctfbasis-reg:5000
 REGISTRY_INSECURE=true              # ローカル HTTP Registry への Push を許可
+DEFAULT_RUNTIME_CLASS=none          # RuntimeClassName フィールドを省略し標準 runc で起動
+CHALLENGE_NODE_POOL=challenge       # 擬似 3 層 k3d の agent-1 へ隔離（単体 go run 時のみ空文字）
 ALLOW_SELF_REGISTER=true            # 開発・テスト時の /api/auth/register を有効化
 ```
 
 > [!WARNING]
-> 本番環境（`overlays/prod-proxmox`）では、上記 4 項目を必ず本番セキュア値（`DEFAULT_RUNTIME_CLASS=gvisor`, `CHALLENGE_NODE_POOL=challenge`, `REGISTRY_INSECURE=false`, `ALLOW_SELF_REGISTER=false`）に上書きすること。
+> 本番環境（`overlays/prod-proxmox`）では、必ず本番セキュア値（`DEBUG=false`, `COOKIE_SECURE=true`, `DEFAULT_RUNTIME_CLASS=gvisor`, `CHALLENGE_NODE_POOL=challenge`, `REGISTRY_INSECURE=false`, `ALLOW_SELF_REGISTER=false`）を使用する。
 
 ### 8.2 バックエンド環境変数リファレンス（本番 Proxmox vs ローカル `dev-k3d`）
 
 | 環境変数 | デフォルト値 (`config.go`) | 本番 Proxmox (`prod-proxmox`) 推奨値 | ローカル (`dev-k3d`) 推奨値 | 説明 |
 |---|---|---|---|---|
-| `REGISTRY_URL` | `registry.ctf-system.svc.cluster.local:5000` | `zot.ctf-system.svc.cluster.local:5000` | `localhost:5000` または `registry.ctf-system.svc.cluster.local:5000` | OCI Registry 接続先。DB には `<REGISTRY_URL>/challenges/<challengeID>@sha256:<digest>` を保存 |
+| `REGISTRY_URL` | `zot.ctf-system.svc.cluster.local:5000` | `zot.ctf-system.svc.cluster.local:5000` | `k3d-ctfbasis-reg:5000` | OCI Registry 接続先。DB には `<REGISTRY_URL>/challenges/<challengeID>@sha256:<digest>` を保存 |
 | `REGISTRY_CA_CERT_FILE` | `""` | `/etc/ctfbasis/ca/ca.crt` | `""` | `zot-tls-secret` (`items: [ca.crt]`) をマウントした内部 Root CA 証明書 PEM パス（TLS 検証用） |
 | `REGISTRY_PUSH_USERNAME` | `""` | `api-pusher` | `""` | Zot Push 用 Basic 認証ユーザー名（Secret から注入） |
 | `REGISTRY_PUSH_PASSWORD` | `""` | `<STRONG_API_PUSHER_PASSWORD>` | `""` | Zot Push 用 Basic 認証パスワード（Secret から注入） |
 | `REGISTRY_INSECURE` | `false` | **`false`** | `true` | `true` の場合のみ HTTP レジストリ接続を許可 |
 | `DEFAULT_RUNTIME_CLASS` | `gvisor` | **`gvisor`** | `none` | 問題未指定時の `RuntimeClassName`（`gvisor` / `runc` / `kata` / `none`） |
-| `CHALLENGE_NODE_POOL` | `""` | **`challenge`** | `""` | 設定時 `ctf.io/pool=<値>` の `nodeSelector` と `NoSchedule` Toleration を付与 |
-| `ALLOW_SELF_REGISTER` | `true` | **`false`**（CTFd SSO のみ） | `true` | `false` の場合 `POST /api/auth/register` を `403 Forbidden` で拒否 |
+| `CHALLENGE_NODE_POOL` | `""` | **`challenge`** | `challenge` | 設定時 `ctf.io/pool=<値>` の `nodeSelector` と `NoSchedule` Toleration を付与（単体ローカル検証時のみ空） |
+| `WEB_REQUIRE_NON_ROOT` | `false` | `false`（厳格な公開大会は **`true`**） | `false` | `true` で `web_shared` / `web_private` に `runAsNonRoot: true` を強制（詳細は [challenge-authoring-guide.md](challenge-authoring-guide.md)） |
+| `ALLOW_SELF_REGISTER` | `true` | **`false`**（CTFd SSO のみ） | `true` | `false` の場合 `POST /api/auth/register` を `403 Forbidden` で拒否（UI は `GET /api/auth/config` で自動出し分け） |
+| `COOKIE_SECURE` | `!DEBUG`（未設定時） | **`true`** | `false` | `ctfbasis_refresh_token` HttpOnly Cookie（`SameSite=Lax`, `Path=/api/auth`）の `Secure` 属性 |
+| `REDIS_URL` | `redis://localhost:6379` | `redis://redis.ctf-system.svc.cluster.local:6379` | `redis://redis.ctf-system.svc.cluster.local:6379` | レート制限および CTFd SSO `nonce` リプレイ防止用 Redis 接続先 |
+| `REDIS_PASSWORD` | `""` | `<STRONG_REDIS_PASSWORD>`（Secret） | 任意（`ctfbasis-secrets`） | 設定時 `redis` Pod は `--requirepass` 認証を有効化し、API 側も認証接続する |
+| `CTFD_SSO_SECRET` | `""` | `<64+文字ランダム秘密鍵>` | 任意（未設定時 SSO 503） | CTFd SSO HMAC-SHA256 共有シークレット（詳細は [ctfd-sso-contract.md](ctfd-sso-contract.md)） |
+| `CTFD_SSO_MAX_SKEW_SECONDS` | `120` | `120` | `120` | SSO タイムスタンプ許容幅（秒）。Redis `nonce` TTL は `2 * maxSkew + 60` 秒（既定 `300` 秒） |
 | `MAX_ARTIFACT_MB` | `512` | `512`（必要に応じ調整） | `512` | Artifact tar アップロード上限（超過時 `413 Request Entity Too Large`） |
-| `BASE_DOMAIN` | `challs.example.com` | `challs-xxx.com`（運営と別ドメイン） | `localtest.me` | Web 問題 (`web-<id>` / `inst-<id>`) の公開用親ドメイン |
+| `MAX_INSTANCES_PER_USER` | `3` | `3` | `3` | ユーザー 1 人あたりの最大同時稼働インスタンス数 |
+| `MAX_TOTAL_INSTANCES` | `100` | `100`（クラスタ容量に応じ調整） | `100` | クラスタ全体の最大同時稼働インスタンス数（`0` で無制限） |
+| `RATE_LIMIT_AUTH_PER_MIN` / `SPAWN_PER_MIN` | `20` / `10` | `20` / `10` | `20` / `10` | 認証系 / インスタンス起動系の Redis レート制限（回/分、`0` で無効） |
+| `BASE_DOMAIN` | `challs.example.com` | `challs-xxx.com`（運営と別ドメイン） | `127.0.0.1.nip.io` | Web 問題 (`web-<id>` / `inst-<id>`) の公開用親ドメイン |
 | `CONNECT_HOST` | (`BASE_DOMAIN` にフォールバック) | `play.challs-xxx.com` (DNS Only) | `127.0.0.1` | Pwn (`nc`) / SSH の直接 TCP 接続先ホスト名・IP |
-| `INTERNAL_API_TOKEN` | `changeme`（※`DEBUG=false` 時起動拒否） | `<64+文字ランダム秘密鍵>` | `dev-internal-token` | SSH / Boot2Root 向けインスタンス別 HMAC-SHA256 (`ctfbasis-instance-v1:<instanceID>`) 派生用マスター鍵 |
+| `INTERNAL_API_TOKEN` | `changeme`（※`DEBUG=false` 時 32B 未満・`changeme*` 起動拒否） | `<64+文字ランダム秘密鍵>` | `localdev_master_secret_change_me` | SSH / Boot2Root 向けインスタンス別 HMAC-SHA256 (`ctfbasis-instance-v1:<instanceID>`) 派生用マスター鍵 |
 | `INTERNAL_API_BASE_URL` | `http://challenge-api.ctf-system.svc.cluster.local:8080` | `http://challenge-api.ctf-system.svc.cluster.local:8080` | `http://challenge-api.ctf-system.svc.cluster.local:8080` | SSH / Boot2Root コンテナからの資格情報コールバック先 URL |
 | `TCP_PORT_RANGE_START` / `END` | `30000` / `31000` | `30000` / `31000` | `30000` / `30009` | Pwn インスタンス用動的 NodePort 範囲 |
 | `SSH_PORT_RANGE_START` / `END` | `32000` / `32767` | `32000` / `32767` | `32000` / `32009` | SSH / Boot2Root インスタンス用動的 NodePort 範囲 |

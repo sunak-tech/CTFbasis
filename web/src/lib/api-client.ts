@@ -31,21 +31,27 @@ async function parseErrorMessage(res: Response): Promise<string> {
 }
 
 async function doFetch(path: string, opts: ApiFetchOptions): Promise<Response> {
-  const headers = new Headers(opts.headers);
-  if (!opts.skipAuth) {
+  const { body: jsonBody, rawBody, skipAuth, ...fetchOpts } = opts;
+  const headers = new Headers(fetchOpts.headers);
+  if (!skipAuth) {
     const token = getAccessToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
   }
 
   let body: BodyInit | undefined;
-  if (opts.rawBody !== undefined) {
-    body = opts.rawBody;
-  } else if (opts.body !== undefined) {
+  if (rawBody !== undefined) {
+    body = rawBody;
+  } else if (jsonBody !== undefined) {
     headers.set("Content-Type", "application/json");
-    body = JSON.stringify(opts.body);
+    body = JSON.stringify(jsonBody);
   }
 
-  return fetch(`${API_BASE_URL}${path}`, { ...opts, headers, body });
+  return fetch(`${API_BASE_URL}${path}`, {
+    ...fetchOpts,
+    credentials: "include",
+    headers,
+    body,
+  });
 }
 
 // apiFetch は Authorization ヘッダを付与してリクエストし、401（トークン無効/

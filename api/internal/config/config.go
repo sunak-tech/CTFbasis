@@ -48,6 +48,7 @@ type Config struct {
 	WebRequireNonRoot   bool
 
 	AllowSelfRegister bool
+	CookieSecure      bool
 	MaxArtifactMB     int
 
 	DefaultTTLSeconds      int
@@ -74,8 +75,10 @@ type Config struct {
 func Load() (*Config, error) {
 	_ = godotenv.Load()
 
+	debug := getEnvBool("DEBUG", false)
+
 	cfg := &Config{
-		Debug: getEnvBool("DEBUG", false),
+		Debug: debug,
 
 		BaseDomain:  getEnv("BASE_DOMAIN", "challs.example.com"),
 		ConnectHost: getEnv("CONNECT_HOST", ""),
@@ -113,6 +116,7 @@ func Load() (*Config, error) {
 		WebRequireNonRoot:   getEnvBool("WEB_REQUIRE_NON_ROOT", false),
 
 		AllowSelfRegister: getEnvBool("ALLOW_SELF_REGISTER", true),
+		CookieSecure:      getEnvBool("COOKIE_SECURE", !debug),
 		MaxArtifactMB:     getEnvInt("MAX_ARTIFACT_MB", 512),
 
 		DefaultTTLSeconds:      getEnvInt("DEFAULT_TTL_SECONDS", 1800),

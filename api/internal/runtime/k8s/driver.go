@@ -28,7 +28,11 @@ import (
 	"github.com/sunak-tech/CTFbasis/api/internal/runtime"
 )
 
-const sharedNamespace = "ctf-shared"
+const (
+	sharedNamespace      = "ctf-shared"
+	psaEnforceLabelKey   = "pod-security.kubernetes.io/enforce"
+	psaEnforceLabelValue = "baseline"
+)
 
 // perUserResourceName は per-user Namespace (inst-<instanceID>) 内で
 // 使う Deployment/Service/NetworkPolicy の固定名。Namespace 自体で一意性が
@@ -207,9 +211,10 @@ func (d *Driver) spawnWebPrivate(ctx context.Context, req runtime.SpawnRequest) 
 
 	namespace := instanceNamespace(req.InstanceID)
 	labels := map[string]string{
-		"ctf/type":      "per-user-web",
-		"ctf/user":      req.UserID,
-		"ctf/challenge": req.ChallengeID,
+		"ctf/type":         "per-user-web",
+		"ctf/user":         req.UserID,
+		"ctf/challenge":    req.ChallengeID,
+		psaEnforceLabelKey: psaEnforceLabelValue,
 	}
 	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
 		return nil, err
@@ -257,9 +262,10 @@ func (d *Driver) spawnPwn(ctx context.Context, req runtime.SpawnRequest) (conn *
 
 	namespace := instanceNamespace(req.InstanceID)
 	labels := map[string]string{
-		"ctf/type":      "per-user-pwn",
-		"ctf/user":      req.UserID,
-		"ctf/challenge": req.ChallengeID,
+		"ctf/type":         "per-user-pwn",
+		"ctf/user":         req.UserID,
+		"ctf/challenge":    req.ChallengeID,
+		psaEnforceLabelKey: psaEnforceLabelValue,
 	}
 	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
 		return nil, err
@@ -311,9 +317,10 @@ func (d *Driver) spawnSSH(ctx context.Context, req runtime.SpawnRequest) (conn *
 
 	namespace := instanceNamespace(req.InstanceID)
 	labels := map[string]string{
-		"ctf/type":      "per-user-ssh",
-		"ctf/user":      req.UserID,
-		"ctf/challenge": req.ChallengeID,
+		"ctf/type":         "per-user-ssh",
+		"ctf/user":         req.UserID,
+		"ctf/challenge":    req.ChallengeID,
+		psaEnforceLabelKey: psaEnforceLabelValue,
 	}
 	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
 		return nil, err
@@ -516,7 +523,10 @@ func (d *Driver) CleanupOrphanNamespaces(ctx context.Context, activeIDs map[stri
 }
 
 func (d *Driver) ensureNamespace(ctx context.Context) error {
-	return d.ensureNamespaceNamed(ctx, sharedNamespace, nil)
+	return d.ensureNamespaceNamed(ctx, sharedNamespace, map[string]string{
+		"ctf/type":         "shared",
+		psaEnforceLabelKey: psaEnforceLabelValue,
+	})
 }
 
 func (d *Driver) ensureNamespaceNamed(ctx context.Context, name string, labels map[string]string) error {

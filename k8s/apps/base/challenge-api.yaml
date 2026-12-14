@@ -5,6 +5,7 @@ metadata:
   namespace: ctf-system
 data:
   DEBUG: "false"
+  COOKIE_SECURE: "true"
   PORT: "8080"
   IN_CLUSTER: "true"
   POSTGRES_HOST: "postgres.ctf-system.svc.cluster.local"

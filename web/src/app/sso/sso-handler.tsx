@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { loginWithCTFdSSO } from "@/lib/auth";
@@ -11,25 +11,43 @@ export function SSOHandler() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
+  const submittedRef = useRef(false);
 
   useEffect(() => {
-    const ctfdUserId = searchParams.get("ctfd_user_id");
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+
+    const ctfdUserIdRaw = searchParams.get("ctfd_user_id");
     const username = searchParams.get("username");
-    const timestamp = searchParams.get("timestamp");
+    const timestampRaw = searchParams.get("timestamp");
+    const nonce = searchParams.get("nonce");
     const signature = searchParams.get("signature");
 
-    if (!ctfdUserId || !username || !timestamp || !signature) {
-      // CTFd側が署名付きの4パラメータを揃えて遷移させてくる前提のページ。
+    if (!ctfdUserIdRaw || !username || !timestampRaw || !nonce || !signature) {
+      // CTFd側が署名付きの5パラメータを揃えて遷移させてくる前提のページ。
       // マウント後に一度だけ検証してエラー表示に倒す意図的なガード。
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setError("パラメータが不足しています。CTFd側から正しいリンクでアクセスしてください。");
       return;
     }
 
+    const ctfdUserId = Number(ctfdUserIdRaw);
+    const timestamp = Number(timestampRaw);
+    if (
+      !Number.isInteger(ctfdUserId) ||
+      ctfdUserId <= 0 ||
+      !Number.isInteger(timestamp) ||
+      timestamp <= 0
+    ) {
+      setError("パラメータの形式が不正です。CTFd側から正しいリンクでアクセスしてください。");
+      return;
+    }
+
     loginWithCTFdSSO({
-      ctfd_user_id: Number(ctfdUserId),
+      ctfd_user_id: ctfdUserId,
       username,
-      timestamp: Number(timestamp),
+      timestamp,
+      nonce,
       signature,
     })
       .then(() => {

@@ -5,6 +5,7 @@ metadata:
   namespace: ctf-system
 data:
   DEBUG: "true"
+  COOKIE_SECURE: "false"
   BASE_DOMAIN: "127.0.0.1.nip.io"
   CONNECT_HOST: "127.0.0.1"
   ALLOWED_ORIGINS: "http://portal.127.0.0.1.nip.io:8080"

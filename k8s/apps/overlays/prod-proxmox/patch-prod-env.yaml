@@ -5,6 +5,7 @@ metadata:
   namespace: ctf-system
 data:
   DEBUG: "false"
+  COOKIE_SECURE: "true"
   DEFAULT_RUNTIME_CLASS: "gvisor"
   CHALLENGE_NODE_POOL: "challenge"
   ALLOW_SELF_REGISTER: "false"

@@ -3,7 +3,13 @@
 import { use, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { apiFetch, ApiError } from "@/lib/api-client";
-import { toChallenge, type ApiChallenge, type Challenge, type UpdateChallengeRequest } from "@/lib/types";
+import {
+  RUNTIME_CLASSES,
+  toChallenge,
+  type ApiChallenge,
+  type Challenge,
+  type UpdateChallengeRequest,
+} from "@/lib/types";
 
 export default function EditChallengePage({
   params,
@@ -43,6 +49,7 @@ export default function EditChallengePage({
         resource_cpu: c.resourceCpu,
         resource_memory: c.resourceMemory,
         ttl_seconds: c.ttlSeconds,
+        runtime_class: c.runtimeClass,
       });
     } catch (err) {
       setLoadError(err instanceof ApiError ? err.message : "取得に失敗しました");
@@ -209,6 +216,20 @@ export default function EditChallengePage({
                 className="w-full rounded border border-black/15 px-3 py-2 text-sm dark:border-white/20 dark:bg-black"
               />
             </div>
+          </div>
+          <div className="space-y-1">
+            <label className="text-sm font-medium">RuntimeClass</label>
+            <select
+              value={updateForm.runtime_class ?? ""}
+              onChange={(e) => setUpdateForm({ ...updateForm, runtime_class: e.target.value })}
+              className="w-full rounded border border-black/15 px-3 py-2 text-sm dark:border-white/20 dark:bg-black"
+            >
+              {RUNTIME_CLASSES.map((rc) => (
+                <option key={rc || "default"} value={rc}>
+                  {rc === "" ? "既定（クラスタデフォルト）" : rc}
+                </option>
+              ))}
+            </select>
           </div>
           {updateError && <p className="text-sm text-red-600 dark:text-red-400">{updateError}</p>}
           <button
