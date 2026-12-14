@@ -11,7 +11,9 @@
 #   - CTFd 自体も HTTPS リバースプロキシ（Nginx / Caddy / Traefik 等）配下に配置し、
 #     CTFD_REVERSE_PROXY=true を設定してください。
 #   - 署名タイムスタンプ検証のため、CTFd ホストと CTFbasis クラスタ双方で NTP 同期を有効にしてください。
-#   - 大規模運用では外部または別コンテナの MariaDB (DATABASE_URL) と Redis (REDIS_URL) の併用を推奨します。
+#   - デフォルト（CTFD_DATABASE_URL 未設定）の SQLite はコンテナ内に保存されるため、
+#     コンテナ再作成・更新時にデータが消えます。永続化・本番運用では外部または別コンテナの
+#     MariaDB (CTFD_DATABASE_URL) と Redis (CTFD_REDIS_URL) を指定してください。
 
 services:
   ctfd:
@@ -26,6 +28,9 @@ services:
       WORKERS: "${CTFD_WORKERS:-1}"
       LOG_FOLDER: /var/log/CTFd
       UPLOAD_FOLDER: /var/uploads
+      # 永続化・本番用（未設定時はコンテナ内 SQLite / インメモリキャッシュ）
+      DATABASE_URL: "${CTFD_DATABASE_URL:-}"
+      REDIS_URL: "${CTFD_REDIS_URL:-}"
 
       # CTFbasis SSO プラグイン設定
       # ローカル dev-k3d 例: http://portal.127.0.0.1.nip.io:8080

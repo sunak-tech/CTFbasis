@@ -33,7 +33,7 @@ ctfd-plugin/
 ├── ctfbasis_sso/
 │   ├── __init__.py             # Blueprint (/ctfbasis/login) とナビバー登録
 │   ├── signer.py               # HMAC-SHA256 署名・nonce 生成・next 検証
-│   └── config.json             # CTFd プラグインメタデータ（ナビバー設定）
+│   └── config.json             # CTFd プラグインメタデータ（管理画面 Plugins メニュー登録用）
 ├── tests/                      # Python 標準ライブラリのみのユニットテスト
 ├── docker-compose.example.yml  # CTFd + プラグイン導入の最小構成例
 ├── .env.example                # 環境変数テンプレート
