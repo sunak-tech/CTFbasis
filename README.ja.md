@@ -68,7 +68,7 @@ CTFbasis/
 │   └── apps/               # Kustomize base + dev-k3d / prod-proxmox オーバーレイ
 ├── challenge-base-images/  # 問題用ベースイメージ (web-base, pwn-base, ssh-base)
 ├── scripts/                # ローカル k3d 構築 (dev-cluster.sh)
-├── .github/workflows/      # CI (go vet/test -race, sqlc diff, next build, kustomize, ctfd-plugin)
+├── .github/workflows/      # CI（テスト・ビルド・kustomize）& GHCR リリース（v* タグ）
 └── docs/                   # 現行ドキュメント（目次: docs/README.md）
 ```
 

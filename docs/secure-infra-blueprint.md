@@ -273,15 +273,16 @@ kubectl apply -k k8s/platform/policies
 ```
 
 ### Phase 5: CTFbasis 本体デプロイ
-1. `ctf-system` に本番 Secret を作成（Git 管理外）：
+1. 本番用ドメイン・イメージタグを [k8s/apps/overlays/prod-proxmox/](../k8s/apps/overlays/prod-proxmox/kustomization.yaml)（`kustomization.yaml`, `ingressroutes.yaml`, `patch-prod-env.yaml`）に反映する（`v*` タグ push で [.github/workflows/release.yml](../.github/workflows/release.yml) が `ghcr.io/<owner>/ctfbasis-{api,web}` を公開）。
+2. `ctf-system` に本番 Secret を作成（Git 管理外）：
    - `ctfbasis-secrets`: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET`（64 文字以上）, `INTERNAL_API_TOKEN`（64 文字以上）, `REGISTRY_PUSH_USERNAME` (`api-pusher`), `REGISTRY_PUSH_PASSWORD`, `CTFD_SSO_SECRET`
    - `cloudflared-token`: `TUNNEL_TOKEN`
-2. マニフェスト適用 & ロールアウト確認：
+3. マニフェスト適用 & ロールアウト確認：
    ```bash
    kubectl apply -k k8s/apps/overlays/prod-proxmox
    kubectl -n ctf-system rollout status deploy/postgres deploy/redis deploy/challenge-api deploy/web deploy/cloudflared
    ```
-3. ルーター PF（`TCP 30000-31000, 32000-32767` → `10.10.20.31`）と Cloudflare DNS / Tunnel Ingress を設定。
+4. ルーター PF（`TCP 30000-31000, 32000-32767` → `10.10.20.31`）と Cloudflare DNS / Tunnel Ingress を設定。
 
 ### 本番公開前 検証チェックリスト
 - [ ] `k3s-chall-01` から Proxmox `:8006` / CTFd / LAN / Postgres `:5432` がタイムアウト（DROP）

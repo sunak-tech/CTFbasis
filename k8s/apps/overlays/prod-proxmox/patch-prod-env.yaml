@@ -6,6 +6,10 @@ metadata:
 data:
   DEBUG: "false"
   COOKIE_SECURE: "true"
+  # 環境に合わせて実ドメインへ書き換えること（ingressroutes.yaml と合わせる）
+  BASE_DOMAIN: "challs-xxx.com"
+  CONNECT_HOST: "play.challs-xxx.com"
+  ALLOWED_ORIGINS: "https://portal.example.org"
   DEFAULT_RUNTIME_CLASS: "gvisor"
   CHALLENGE_NODE_POOL: "challenge"
   ALLOW_SELF_REGISTER: "false"
