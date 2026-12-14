@@ -1,139 +1,129 @@
 # CTFbasis
 
-独立型 CTF チャレンジ配布・インスタンス管理基盤
+**English** | [日本語](README.ja.md)
 
-> **開発中プロジェクトです。** 本番運用実績はまだなく、API・DB スキーマともに破壊的変更が入る可能性があります。
+Standalone CTF challenge distribution and per-user instance orchestration platform built on Kubernetes.
 
-## 概要
+> **Status:** Active development. Verified on local `k3d`; production Proxmox VE deployment and external CTFd plugin are in progress.
 
-CTFd とは独立した、チャレンジ配布・インスタンス管理専用の基盤です。
-問題作成者がイメージ tar（`docker save` 形式）を登録するだけで、`go-containerregistry` によるレジストリ Push（`docker.sock` 不要）・アクセスリンク生成・コンテナ起動・TTL 自動回収までを自動化します。
+## Overview
 
-CTFd は「スコアボード・フラグ受付・チーム管理」に専念させ、チャレンジの実行環境は CTFbasis が担当する構成を想定しています。CTFd 側からは署名付き SSO 連携でシームレスにログインできます（[CTFd SSO 連携仕様](docs/history/ctfd-sso-contract.md)、CTFd 側プラグイン自体はこのリポジトリのスコープ外）。
+CTFbasis decouples dynamic challenge hosting from CTFd. CTFd focuses on scoreboards, flag submission, and teams (on an independent VM), while CTFbasis handles OCI image pushing (`docker save` tar via `go-containerregistry`, no `docker.sock`), per-user isolated containers, dynamic routing, and automatic TTL cleanup.
 
-```
-[ CTFd ]  ←→ (SSO / Webhook)  ←→  [ CTFbasis（このシステム） ]
-```
-
-## 対応チャレンジタイプ
-
-| タイプ | インスタンス | 接続方式 | 実装状況 |
-|---|---|---|---|
-| `web_shared` (Web 共通) | 全員共通 1 台 (`ctf-shared`) | HTTPS サブドメイン (`web-<id>.<domain>`) | ✅ |
-| `web_private` (Web 専用) | ユーザー/チームごと (`inst-<id>`) | HTTPS サブドメイン (`inst-<id>.<domain>`) | ✅ |
-| `pwn` (Pwn / TCP) | ユーザー/チームごと (`inst-<id>`) | TCP NodePort (`30000-31000`) | ✅ |
-| `ssh` (SSH 権限昇格) | ユーザー/チームごと (`inst-<id>`) | SSH NodePort (`32000-32767`) + 動的パスワード | ✅ |
-| `boot2root` (Boot2Root) | ユーザー/チームごと (`inst-<id>`) | SSH NodePort (`32000-32767`) + 動的パスワード | ✅ |
-
-## 技術スタック
-
-- **Runtime**: Proxmox VE 3 層 k3s クラスタ（Control-Plane / System Worker / Challenge Worker）/ ローカル開発 k3d
-- **Sandbox**: gVisor (`runsc`, 既定) / `runc` / `kata`（問題別 `RuntimeClass` 切替）
-- **CNI / Policy**: Cilium (eBPF / `kube-proxy` 置換 / Hubble) + `CiliumClusterwideNetworkPolicy` + `ValidatingAdmissionPolicy`
-- **Ingress / External Access**: Traefik v3 (Helm 管理) + Cloudflare Tunnel (`cloudflared`)
-- **OCI Registry & Image Push**: Zot OCI Registry（`cert-manager` 内部 Root CA TLS + `api-pusher`/`node-puller` RBAC）+ `go-containerregistry`（`docker.sock` 不使用・`@sha256` Digest 固定）
-- **Backend API**: Go + Echo v4
-- **DB**: PostgreSQL 16 (`sqlc` + `pgx/v5`)
-- **Cache**: Redis
-- **Frontend**: Next.js (App Router) + TypeScript
-- **IaC**: Helmfile (`k8s/platform/`) + Kustomize (`k8s/apps/`)
-
-## ディレクトリ構成
-
-```
-CTFbasis/
-├── k8s/
-│   ├── platform/               # クラスタ基盤アドオン (Helmfile + ポリシー)
-│   │   ├── helmfile.yaml       # Cilium / cert-manager / Traefik / Zot 定義
-│   │   ├── cilium/             # eBPF CNI + Hubble values
-│   │   ├── cert-manager/       # 内部 Root CA + Zot TLS 証明書
-│   │   ├── traefik/            # Traefik v3 values
-│   │   ├── zot/                # Zot OCI Registry values (TLS + RBAC)
-│   │   ├── kube-system/        # local-path-provisioner System Worker 固定設定
-│   │   └── policies/           # RuntimeClass, CCNP, Zot CNP, ValidatingAdmissionPolicy
-│   └── apps/                   # CTFbasis アプリ本体 (Kustomize)
-│       ├── base/               # Namespaces, RBAC, Postgres, Redis, API, Web, NetworkPolicy
-│       └── overlays/
-│           ├── dev-k3d/        # ローカル k3d 開発環境用オーバーレイ
-│           └── prod-proxmox/   # 本番 3 層 Proxmox k3s 用オーバーレイ
-├── api/                        # Backend API (Go/Echo)
-│   ├── cmd/server/             # エントリーポイント
-│   ├── db/                     # migration / queries / sqlc 生成コード
-│   └── internal/               # auth / config / db / handler / middleware / router / service / runtime
-├── web/                        # 問題作成者・プレイヤー向け Web GUI (Next.js)
-├── challenge-base-images/      # チャレンジ用ベースイメージ (web-base / pwn-base / ssh-base)
-├── scripts/                    # 開発クラスタ構築スクリプト (dev-cluster.sh)
-└── docs/                       # 設計書・検証ガイド・監査レポート（旧文書は docs/history/）
+```text
+[ CTFd (Independent VM) ]  <-- HMAC + Redis nonce SSO -->  [ CTFbasis (3-Tier k3s) ]
 ```
 
-## 現在の実装状況
+## Challenge Types
 
-**Backend API (`api/`)**
-- ✅ 認証: `login` / `refresh` / `register` / CTFd SSO (`sso/ctfd`)（`token_type` 検証・本番シークレット検証）
-- ✅ チャレンジ CRUD、公開/非公開、Artifact tar アップロード（`go-containerregistry` 直接 Push & Digest 固定）
-- ✅ インスタンス起動 (`spawn`) / 取得 / 再起動 / 破棄、SSH/Boot2Root 向けインスタンス別 HMAC-SHA256 資格情報コールバック
-- ✅ 管理 API（インスタンス・ユーザー一覧、cleanup、統計、ロール変更）
-- ✅ TTL cleanup worker & 孤児 `inst-*` Namespace 回収
-- ✅ Kubernetes RuntimeDriver — `web_shared` / `web_private` / `pwn` / `ssh` / `boot2root` 全 5 タイプ対応（gVisor 既定・`ctf.io/pool` 配置・NetworkPolicy・Traefik IngressRoute 自動生成）
+| Type | Isolation | Access |
+|---|---|---|
+| `web_shared` | Shared Deployment (`ctf-shared`) | Subdomain URL (`web-<id>.<domain>`) |
+| `web_private` | Per-user Namespace (`inst-<id>`) | Subdomain URL (`inst-<id>.<domain>`) |
+| `pwn` | Per-user Namespace (`inst-<id>`) | TCP NodePort (`30000-31000`) |
+| `ssh` | Per-user Namespace (`inst-<id>`) | SSH NodePort (`32000-32767`) + one-time password |
+| `boot2root` | Per-user Namespace (`inst-<id>`) | SSH NodePort (`32000-32767`) + one-time password (SUID enabled) |
 
-**Frontend (`web/`)**
-- ✅ ログイン / 新規登録 / CTFd SSO 受け口
-- ✅ プレイヤー向け: チャレンジ一覧・詳細（`web_shared` 直接リンク・`ssh`/`boot2root` 資格情報ポーリング対応）、インスタンス一覧・接続情報表示
-- ✅ 問題作成者向け: チャレンジ登録・編集・一覧・Artifact tar アップロード
-- 🔧 管理者向け画面は未整備（API のみ実装済み）
+## Usage
 
-詳細な設計・アーキテクチャは [3 層 Proxmox セキュアインフラ詳細設計書 & Runbook](docs/secure-infra-blueprint.md) を参照してください。
+### 1. Author (`/author/challenges`)
+1. Build your challenge container and export it (`docker save my-chall:latest -o my-chall.tar`, max `512MB` by default).
+2. Create a challenge (type, resources, optional `runtime_class`: default / `gvisor` / `runc` / `kata`).
+3. Upload the `.tar` with its container listening port (`internal_port`) and click **Publish**.
+   - Re-uploading to an already-published `web_shared` challenge automatically rolls out the updated image/port.
+   - See [Challenge Authoring Guide](docs/challenge-authoring-guide.md) for non-root/port constraints.
 
-## セットアップ
+### 2. Player (`/challenges`, `/instances`)
+- **`web_shared`**: Open the shared URL directly (does not count toward instance quota).
+- **`web_private` / `pwn` / `ssh` / `boot2root`**: Click **Spawn** (default cap: `3` active instances/user). SSH credentials are fetched automatically and displayed once. Instances can be **restarted** or **destroyed** from `/instances`.
 
-### ローカル開発 (`dev-k3d`)
+### 3. Admin (`/admin`)
+- View platform stats, all challenges, all instances, and all users.
+- Promote/demote user roles (`player` / `author` / `admin`) and **force-destroy** any active instance.
+- **Automatic cleanup**: A background worker automatically destroys expired instances and orphan `inst-*` namespaces every `CLEANUP_INTERVAL_SECONDS` (default `60s`). The **Cleanup** button in `/admin` triggers an immediate manual run.
 
-擬似 3 層（control-plane / system / challenge）の k3d クラスタとローカルレジストリ（`k3d-ctfbasis-reg:5000`）を起動し、Kustomize オーバーレイ `k8s/apps/overlays/dev-k3d` を適用します。
+## Quick Start
+
+### Local Development (`dev-k3d`)
+Requires Docker, `k3d`, and `kubectl`.
 
 ```bash
-# 1. k3d 開発クラスタ + ローカルレジストリ起動
+# 1. Start pseudo 3-tier k3d cluster + local registry (k3d-ctfbasis-reg:5000)
 bash scripts/dev-cluster.sh
 
-# 2. 開発用 Secret (ctfbasis-secrets) を作成後、dev-k3d オーバーレイを適用
+# 2. Create ctfbasis-secrets (see docs/local-k3d-verification.md), build/push api & web, then deploy
 kubectl apply -k k8s/apps/overlays/dev-k3d
 ```
 
-Backend をローカル単体起動する場合は `.env.example` を参考に `.env` を用意してください。
-Secret 作成・イメージビルド・E2E 検証を含む詳細な手順は [ローカル k3d 検証ガイド](docs/local-k3d-verification.md) を参照してください。
+Full walkthrough (secrets, image builds, security boundary tests): [Local k3d Verification Guide](docs/local-k3d-verification.md).
 
-### 本番構築 (Proxmox VE 3 層 k3s)
-
-本番環境は `k8s/platform/`（Helmfile + ポリシー）と `k8s/apps/overlays/prod-proxmox`（Kustomize）を用いて Phase 1〜6 の順で段階構築します。
+### Production (`prod-proxmox`, 3-Tier k3s)
+Uses 2-stage Helmfile bootstrap (`k8s/platform/`) + Kustomize (`k8s/apps/overlays/prod-proxmox`):
 
 ```bash
-# 基盤アドオン・ポリシー適用（cert-manager / internal-ca / Zot / Cilium / Traefik / Policies）
-helmfile -f k8s/platform/helmfile.yaml sync
+# Stage 1: Core platform (Cilium, cert-manager, Traefik)
+helmfile -f k8s/platform/helmfile.yaml -l stage=base sync
+
+# Apply internal CA, Zot htpasswd secret, and policies
+kubectl apply -f k8s/platform/cert-manager/internal-ca.yaml
 kubectl apply -k k8s/platform/policies
 
-# アプリケーション本体適用（ctfbasis-secrets / cloudflared-token 作成後）
+# Stage 2: Zot OCI Registry (TLS + RBAC)
+helmfile -f k8s/platform/helmfile.yaml -l stage=registry sync
+
+# Deploy CTFbasis apps (after creating ctfbasis-secrets & cloudflared-token)
 kubectl apply -k k8s/apps/overlays/prod-proxmox
 ```
 
-VM 構成・Proxmox Firewall・Zot TLS/RBAC・gVisor・検証チェックリストの完全な手順は [3 層 Proxmox セキュアインフラ詳細設計書 & Runbook](docs/secure-infra-blueprint.md) を参照してください。
+Monitoring (Prometheus/Loki/Tetragon) and ArgoCD are optional add-ons; the default stack is lightweight (`metrics-server` + `/admin` + Cilium Hubble). Full Runbook: [Secure Infrastructure Blueprint](docs/secure-infra-blueprint.md).
 
-## ドキュメント
+## Key Configuration
 
-### 現行ドキュメント
-- [3 層 Proxmox セキュアインフラ詳細設計書 & 段階構築 Runbook](docs/secure-infra-blueprint.md)
-- [ローカル k3d 検証ガイド](docs/local-k3d-verification.md)
-- [セキュアインフラ実装計画書](docs/secure-infra-implementation-plan.md)
-- [Track A IaC 実装計画書](docs/track-a-iac-implementation-plan.md)
-- [リポジトリ横断 整合性・リスク監査レポート (2026-12-11)](docs/repo-consistency-audit-2026-12-11.md)
+See [.env.example](.env.example) and [k8s/apps/base/challenge-api.yaml](k8s/apps/base/challenge-api.yaml) for the full list.
 
-### アーカイブドキュメント (`docs/history/`)
-- [現状調査レポート & セキュア k8s 構成に向けた課題・方針 (2026-11-15)](docs/history/status-and-security-audit.md)
-- [アーキテクチャ & セキュリティ監査ダッシュボード (HTML 版)](docs/history/architecture-overview.html)
-- [システム概要](docs/history/overview.md)
-- [アーキテクチャ](docs/history/architecture.md)
-- [問題作成者ガイド](docs/history/challenge-author-guide.md)
-- [旧デプロイ手順](docs/history/deployment.md)
-- [CTFd SSO 連携仕様](docs/history/ctfd-sso-contract.md)
+| Variable | Default | Description |
+|---|---|---|
+| `DEBUG` | `false` | Must be `false` in production (enforces >=32-byte non-placeholder secrets) |
+| `COOKIE_SECURE` | `!DEBUG` | `Secure` flag on `HttpOnly` refresh cookie (`false` for local HTTP, `true` for HTTPS) |
+| `ALLOW_SELF_REGISTER` | `true` (`false` in prod) | Enables `/api/auth/register` and registration UI |
+| `DEFAULT_TTL_SECONDS` | `1800` | Default instance lifetime (seconds) |
+| `CLEANUP_INTERVAL_SECONDS` | `60` | Background expired-instance & orphan-namespace cleanup interval |
+| `MAX_INSTANCES_PER_USER` | `3` | Max concurrent active instances per user |
+| `MAX_TOTAL_INSTANCES` | `100` | Cluster-wide active instance cap (`0` = unlimited) |
+| `RATE_LIMIT_AUTH_PER_MIN` / `_SPAWN_PER_MIN` | `20` / `10` | Redis-backed rate limits per minute (`0` = disabled) |
+| `DEFAULT_RUNTIME_CLASS` | `gvisor` | Default sandbox RuntimeClass (`gvisor` / `runc` / `kata` / `none`) |
+| `WEB_REQUIRE_NON_ROOT` | `false` | Set `true` to enforce `runAsNonRoot: true` on Web challenges |
+| `CTFD_SSO_SECRET` | `""` | Shared HMAC secret for CTFd SSO (empty disables `/api/auth/sso/ctfd`) |
 
-## ライセンス
+## Security Highlights
+
+- **3-Tier Isolation**: Dedicated Control-Plane, System, and Challenge nodes (`ctf.io/pool` taints + `ValidatingAdmissionPolicy` + `CiliumClusterwideNetworkPolicy` + PSA `baseline`).
+- **Sandboxed Execution**: gVisor (`runsc`) default, per-type `SecurityContext`, `@sha256` digest-pinned OCI images (no `docker.sock`).
+- **Auth & Anti-DoS**: `HttpOnly; SameSite=Lax; Path=/api/auth` refresh cookies, JWT `token_type` enforcement, Redis `--requirepass` + rate limiting, fail-closed Redis `nonce` replay protection for CTFd SSO, and per-instance HMAC tokens for SSH credential callbacks.
+
+## Repository Layout
+
+```text
+CTFbasis/
+├── api/                    # Go + Echo v4 API (PostgreSQL/sqlc, Redis, K8s driver)
+├── web/                    # Next.js (App Router) + TypeScript UI
+├── k8s/
+│   ├── platform/           # Helmfile (Cilium, cert-manager, Traefik, Zot) & policies
+│   └── apps/               # Kustomize base + dev-k3d / prod-proxmox overlays
+├── challenge-base-images/  # Base Dockerfiles (web-base, pwn-base, ssh-base)
+├── scripts/                # Local k3d setup script (dev-cluster.sh)
+├── .github/workflows/      # CI (go vet/test -race, sqlc diff, next build, kustomize)
+└── docs/                   # Active docs & archived specs (docs/history/)
+```
+
+## Documentation
+
+- [Challenge Authoring Guide](docs/challenge-authoring-guide.md)
+- [Local k3d Verification Guide](docs/local-k3d-verification.md)
+- [3-Tier Proxmox Secure Infrastructure Blueprint & Runbook](docs/secure-infra-blueprint.md)
+- [CTFd SSO Contract (v2, nonce + HttpOnly Cookie)](docs/ctfd-sso-contract.md)
+- [Repository Consistency Audit Report](docs/repo-consistency-audit-2026-12-11.md)
+
+## License
 
 [MIT License](LICENSE)
