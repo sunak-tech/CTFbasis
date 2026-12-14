@@ -20,3 +20,17 @@ UPDATE ssh_credentials
 SET plain_password = NULL
 WHERE instance_id = $1
 RETURNING *;
+
+-- name: ConsumeSSHCredentialsAtomic :one
+WITH target AS (
+    SELECT sc.instance_id, sc.username, sc.plain_password
+    FROM ssh_credentials sc
+    WHERE sc.instance_id = $1
+    FOR UPDATE
+), cleared AS (
+    UPDATE ssh_credentials
+    SET plain_password = NULL
+    WHERE ssh_credentials.instance_id = $1
+      AND ssh_credentials.plain_password IS NOT NULL
+)
+SELECT username, plain_password FROM target;

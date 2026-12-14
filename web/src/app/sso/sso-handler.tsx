@@ -1,39 +1,65 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { loginWithCTFdSSO } from "@/lib/auth";
 
-// CTFd側プラグイン（別実装、docs/ctfd-sso-contract.md参照）が発行した
-// 署名付きURLからの遷移を受け取り、検証OKならログイン状態にして /challenges へ。
+export const SAFE_NEXT_RE = /^\/(challenges(\/[0-9a-fA-F-]+)?|instances)$/;
+
+function resolveNextPath(raw: string | null): string {
+  if (!raw) return "/challenges";
+  return SAFE_NEXT_RE.test(raw) ? raw : "/challenges";
+}
+
+// CTFd側プラグイン（ctfd-plugin/ctfbasis_sso、docs/ctfd-sso-contract.md参照）が発行した
+// 署名付きURLからの遷移を受け取り、検証OKならログイン状態にして遷移先（既定 /challenges）へ。
 export function SSOHandler() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
+  const submittedRef = useRef(false);
 
   useEffect(() => {
-    const ctfdUserId = searchParams.get("ctfd_user_id");
-    const username = searchParams.get("username");
-    const timestamp = searchParams.get("timestamp");
-    const signature = searchParams.get("signature");
+    if (submittedRef.current) return;
+    submittedRef.current = true;
 
-    if (!ctfdUserId || !username || !timestamp || !signature) {
-      // CTFd側が署名付きの4パラメータを揃えて遷移させてくる前提のページ。
+    const ctfdUserIdRaw = searchParams.get("ctfd_user_id");
+    const username = searchParams.get("username");
+    const timestampRaw = searchParams.get("timestamp");
+    const nonce = searchParams.get("nonce");
+    const signature = searchParams.get("signature");
+    const targetPath = resolveNextPath(searchParams.get("next"));
+
+    if (!ctfdUserIdRaw || !username || !timestampRaw || !nonce || !signature) {
+      // CTFd側が署名付きの5パラメータを揃えて遷移させてくる前提のページ。
       // マウント後に一度だけ検証してエラー表示に倒す意図的なガード。
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setError("パラメータが不足しています。CTFd側から正しいリンクでアクセスしてください。");
       return;
     }
 
+    const ctfdUserId = Number(ctfdUserIdRaw);
+    const timestamp = Number(timestampRaw);
+    if (
+      !Number.isInteger(ctfdUserId) ||
+      ctfdUserId <= 0 ||
+      !Number.isInteger(timestamp) ||
+      timestamp <= 0
+    ) {
+      setError("パラメータの形式が不正です。CTFd側から正しいリンクでアクセスしてください。");
+      return;
+    }
+
     loginWithCTFdSSO({
-      ctfd_user_id: Number(ctfdUserId),
+      ctfd_user_id: ctfdUserId,
       username,
-      timestamp: Number(timestamp),
+      timestamp,
+      nonce,
       signature,
     })
       .then(() => {
-        router.replace("/challenges");
+        router.replace(targetPath);
       })
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : "ログインに失敗しました");

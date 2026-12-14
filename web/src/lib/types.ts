@@ -27,6 +27,9 @@ export type ChallengeType = (typeof CHALLENGE_TYPES)[number];
 export const DIFFICULTIES = ["easy", "medium", "hard", "insane"] as const;
 export type Difficulty = (typeof DIFFICULTIES)[number];
 
+export const RUNTIME_CLASSES = ["", "gvisor", "runc", "kata"] as const;
+export type RuntimeClass = (typeof RUNTIME_CLASSES)[number];
+
 export interface ApiChallenge {
   id: string;
   title: string;
@@ -42,6 +45,7 @@ export interface ApiChallenge {
   resource_memory: string;
   ttl_seconds: number;
   published: boolean;
+  runtime_class: string;
   shared_url?: string;
   created_at: string;
   updated_at: string;
@@ -62,6 +66,7 @@ export interface Challenge {
   resourceMemory: string;
   ttlSeconds: number;
   published: boolean;
+  runtimeClass: string;
   sharedUrl?: string;
   createdAt: string;
   updatedAt: string;
@@ -83,6 +88,7 @@ export function toChallenge(raw: ApiChallenge): Challenge {
     resourceMemory: raw.resource_memory,
     ttlSeconds: raw.ttl_seconds,
     published: raw.published,
+    runtimeClass: raw.runtime_class ?? "",
     sharedUrl: raw.shared_url || undefined,
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
@@ -140,9 +146,12 @@ export function toInstance(raw: ApiInstance): Instance {
   };
 }
 
-export interface TokenPair {
+export interface AccessTokenResponse {
   access_token: string;
-  refresh_token: string;
+}
+
+export interface AuthConfig {
+  allow_self_register: boolean;
 }
 
 export interface CreateChallengeRequest {
@@ -151,6 +160,7 @@ export interface CreateChallengeRequest {
   category: string;
   difficulty: string;
   type: string;
+  runtime_class?: RuntimeClass;
 }
 
 export interface UpdateChallengeRequest {
@@ -158,4 +168,28 @@ export interface UpdateChallengeRequest {
   resource_cpu?: string;
   resource_memory?: string;
   ttl_seconds?: number;
+  runtime_class?: string;
+}
+
+export const USER_ROLES = ["player", "author", "admin"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export interface AdminUser {
+  id: string;
+  username: string;
+  role: UserRole;
+  created_at: string;
+}
+
+export interface AdminStats {
+  total_users: number;
+  challenges_published: number;
+  challenges_draft: number;
+  running_instances: number;
+  instances_by_type: Record<string, number>;
+}
+
+export interface AdminCleanupResponse {
+  destroyed: number;
+  errors?: string;
 }

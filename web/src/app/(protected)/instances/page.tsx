@@ -13,6 +13,9 @@ export default function InstancesPage() {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [restartingId, setRestartingId] = useState<string | null>(null);
+  const [destroyingId, setDestroyingId] = useState<string | null>(null);
 
   async function reload() {
     setLoading(true);
@@ -24,8 +27,8 @@ export default function InstancesPage() {
         const raw = await apiFetch<ApiInstance>(`/api/instances/${k.instanceId}`);
         results.push(toInstance(raw));
       } catch (err) {
-        // 404等で引けなくなったものはローカルの追跡対象から外す
-        if (err instanceof ApiError && err.status === 404) {
+        // 403/404等で引けなくなったものはローカルの追跡対象から外す
+        if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
           forgetInstance(k.instanceId);
         }
       }
@@ -52,14 +55,34 @@ export default function InstancesPage() {
     reload();
   }, []);
 
+  async function handleRestart(instanceId: string) {
+    setError(null);
+    setMessage(null);
+    setRestartingId(instanceId);
+    try {
+      await apiFetch(`/api/instances/${instanceId}/restart`, { method: "POST" });
+      setMessage("インスタンスを再起動しました。");
+      await reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "再起動に失敗しました");
+    } finally {
+      setRestartingId(null);
+    }
+  }
+
   async function handleDestroy(instanceId: string) {
     setError(null);
+    setMessage(null);
+    setDestroyingId(instanceId);
     try {
       await apiFetch(`/api/instances/${instanceId}`, { method: "DELETE" });
       forgetInstance(instanceId);
+      setMessage("インスタンスを破棄しました。");
       await reload();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "破棄に失敗しました");
+    } finally {
+      setDestroyingId(null);
     }
   }
 
@@ -80,25 +103,41 @@ export default function InstancesPage() {
       </p>
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {message && <p className="text-sm text-green-700 dark:text-green-400">{message}</p>}
       {loading && <p>読み込み中...</p>}
       {!loading && instances.length === 0 && <p>起動中のインスタンスはありません。</p>}
 
       <div className="space-y-4">
-        {instances.map((instance) => (
-          <div key={instance.id} className="space-y-3 rounded-lg border border-black/10 p-4 dark:border-white/15">
-            <div className="flex items-center justify-between">
-              <span className="text-sm text-black/60 dark:text-white/60">{instance.id}</span>
-              <InstanceStatusBadge phase={instance.phase} />
+        {instances.map((instance) => {
+          const isRestarting = restartingId === instance.id;
+          const isDestroying = destroyingId === instance.id;
+          const isInactive = instance.phase === "terminated" || instance.phase === "terminating";
+          return (
+            <div key={instance.id} className="space-y-3 rounded-lg border border-black/10 p-4 dark:border-white/15">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-black/60 dark:text-white/60">{instance.id}</span>
+                <InstanceStatusBadge phase={instance.phase} />
+              </div>
+              <ConnectionInfo instance={instance} />
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleRestart(instance.id)}
+                  disabled={isRestarting || isDestroying || isInactive}
+                  className="rounded border border-black/15 px-3 py-1.5 text-sm hover:bg-black/5 disabled:opacity-50 dark:border-white/20 dark:hover:bg-white/10"
+                >
+                  {isRestarting ? "再起動中..." : "再起動"}
+                </button>
+                <button
+                  onClick={() => handleDestroy(instance.id)}
+                  disabled={isRestarting || isDestroying}
+                  className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  {isDestroying ? "破棄中..." : "破棄"}
+                </button>
+              </div>
             </div>
-            <ConnectionInfo instance={instance} />
-            <button
-              onClick={() => handleDestroy(instance.id)}
-              className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/40"
-            >
-              破棄
-            </button>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

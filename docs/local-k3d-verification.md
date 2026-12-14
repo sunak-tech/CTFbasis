@@ -1,12 +1,14 @@
 # ローカル `k3d` クラスタ境界検証手順書（プラン ②-A・標準 CNI）
 
-＝＝＝＝＝＝＝注意！！コマンドはバックスラッシュを除いた１行のものを実行すること。mdに貼ってあるコマンドをそのままはるとめんどくさいときがある。＝＝＝＝＝＝＝＝＝＝＝＝＝
+> [!TIP]
+> コマンドブロックはコピー＆ペースト時の折り返しミスを防ぐため、バックスラッシュ連結を避けた 1 行コマンド形式で記載しています。
 
-ローカル Linux マシン上の Docker だけで、CTFbasis の **擬似 3 層クラスタ隔離・Kustomize (`k8s/apps/overlays/dev-k3d`)・脱 `docker.sock`・NetworkPolicy 遮断・Pod ハードニング・ValidatingAdmissionPolicy** を一気通貫で検証するための手順書です。
+ローカル Linux マシン上の Docker だけで、CTFbasis の **擬似 3 層クラスタ隔離・Kustomize (`k8s/apps/overlays/dev-k3d`)・脱 `docker.sock`・NetworkPolicy 遮断・Pod ハードニング（PSA `baseline`）・ValidatingAdmissionPolicy** を一気通貫で検証するための手順書です。
+（旧 `k8s/system/`・`ctfbasis-env`・ホスト `:8081` 構成は廃止済みであり、現行手順はすべて `k8s/apps/overlays/dev-k3d`（`ctfbasis-secrets`・クラスタ内 `:8080`・`k3d-ctfbasis-reg:5000`）へ一本化されています。）
 
 - **対象構成**: プラン ②-A（k3s 標準 CNI / 監視なし / 実測 RAM: 約 1.2〜1.5 GB）
 - **ポート範囲**: Web `8080`/`8443`、Pwn `30000-30009`（10個）、SSH `32000-32009`（10個）
-- **関連ドキュメント**: [secure-infra-blueprint.md](secure-infra-blueprint.md)
+- **関連ドキュメント**: [secure-infra-blueprint.md](secure-infra-blueprint.md) / [challenge-authoring-guide.md](challenge-authoring-guide.md) / [ctfd-sso-contract.md](ctfd-sso-contract.md)
 
 ---
 
@@ -72,13 +74,13 @@ docker build --build-arg NEXT_PUBLIC_API_BASE_URL=http://api.127.0.0.1.nip.io:80
 
 ```bash
 kubectl create namespace ctf-system --dry-run=client -o yaml | kubectl apply -f -
-kubectl create secret generic ctfbasis-secrets -n ctf-system --from-literal=POSTGRES_DB=ctfbasis --from-literal=POSTGRES_USER=ctfbasis --from-literal=POSTGRES_PASSWORD=localdev_postgres_pass --from-literal=JWT_SECRET=localdev_jwt_secret_change_me --from-literal=INTERNAL_API_TOKEN=localdev_master_secret_change_me --from-literal=REGISTRY_PUSH_USERNAME= --from-literal=REGISTRY_PUSH_PASSWORD= --from-literal=CTFD_SSO_SECRET= --dry-run=client -o yaml | kubectl apply -f -
+kubectl create secret generic ctfbasis-secrets -n ctf-system --from-literal=POSTGRES_DB=ctfbasis --from-literal=POSTGRES_USER=ctfbasis --from-literal=POSTGRES_PASSWORD=localdev_postgres_pass --from-literal=REDIS_PASSWORD=localdev_redis_pass --from-literal=JWT_SECRET=localdev_jwt_secret_change_me --from-literal=INTERNAL_API_TOKEN=localdev_master_secret_change_me --from-literal=REGISTRY_PUSH_USERNAME= --from-literal=REGISTRY_PUSH_PASSWORD= --from-literal=CTFD_SSO_SECRET= --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -k k8s/apps/overlays/dev-k3d
 kubectl rollout status deployment/postgres deployment/redis deployment/challenge-api deployment/web -n ctf-system --timeout=120s
 kubectl get pods,svc,ingressroute -n ctf-system -o wide
 ```
 
-> `postgres` / `redis` / `challenge-api` / `web` 全 4 Pod が `1/1 Running` かつ `NODE` 列が `k3d-ctfbasis-dev-agent-0` であることを確認します。
+> `postgres` / `redis`（`REDIS_PASSWORD` 設定により `--requirepass` 認証有効）/ `challenge-api`（クラスタ内 `:8080`、ConfigMap は `dev-k3d/patch-dev.yaml` で `COOKIE_SECURE=false` 等を適用）/ `web` 全 4 Pod が `1/1 Running` かつ `NODE` 列が `k3d-ctfbasis-dev-agent-0` であることを確認します。
 
 ### 2.3 DB マイグレーション & ローカル `IngressRoute` 疎通確認
 
@@ -89,25 +91,30 @@ go run github.com/pressly/goose/v3/cmd/goose@latest -dir api/db/migrations postg
 
 # ローカル IngressRoute 経由で API / Web 疎通確認
 curl -i http://api.127.0.0.1.nip.io:8080/health
+curl -i http://portal.127.0.0.1.nip.io:8080/healthz
 curl -I http://portal.127.0.0.1.nip.io:8080
 ```
 
-- **合格**: `api` が `200 OK {"status":"ok"}`、`portal` が `307 Temporary Redirect` (`/challenges`) を返す。
+- **合格**: `api /health` と `portal /healthz` が `200 OK {"status":"ok"}`、`portal /` が `307 Temporary Redirect` (`/challenges`) を返す。
 
 ### 2.4 テスト用イメージ作成・JWT 取得・問題起動（1 行コマンド）
+
+> [!NOTE]
+> Web 問題は `capabilities.drop: ["ALL"]` で起動するため、標準の `nginx:alpine`（起動時に `chown` を実行）ではなく非 root 対応の `nginxinc/nginx-unprivileged:alpine`（ポート `8080`）を使用します（詳細は [challenge-authoring-guide.md](challenge-authoring-guide.md) を参照）。
+> また、`POST /api/auth/register`・`/api/auth/login` は JSON で `access_token` のみを返し、リフレッシュトークンは `HttpOnly` Cookie (`ctfbasis_refresh_token`) で配布します。
 
 ```bash
 # 1. テスト用イメージ 3 種を tar 化
 docker build -t ctf-pwn-test:v1 challenge-base-images/pwn-base && docker save ctf-pwn-test:v1 -o /tmp/pwn-test.tar
 docker build -t ctf-ssh-test:v1 challenge-base-images/ssh-base && docker save ctf-ssh-test:v1 -o /tmp/ssh-test.tar
-docker pull nginx:alpine && docker save nginx:alpine -o /tmp/web-test.tar
+docker pull nginxinc/nginx-unprivileged:alpine && docker save nginxinc/nginx-unprivileged:alpine -o /tmp/web-test.tar
 
 # 2. ユーザー登録（初回は role=player。PLAYER_JWT は Test 2 の 403 確認に使う）
 PLAYER_JWT=$(curl -sS -X POST http://api.127.0.0.1.nip.io:8080/api/auth/register -H "Content-Type: application/json" -d '{"username":"admin1","password":"password123"}' | jq -r .access_token)
 
-# 3. DB で admin に昇格し、再ログインして AUTHOR_JWT を取得
+# 3. DB で admin に昇格し、再ログインして AUTHOR_JWT を取得（-c で HttpOnly Refresh Cookie も検証可能）
 kubectl exec -n ctf-system deploy/postgres -- psql -U ctfbasis -d ctfbasis -c "UPDATE users SET role='admin' WHERE username='admin1';"
-AUTHOR_JWT=$(curl -sS -X POST http://api.127.0.0.1.nip.io:8080/api/auth/login -H "Content-Type: application/json" -d '{"username":"admin1","password":"password123"}' | jq -r .access_token)
+AUTHOR_JWT=$(curl -sS -c /tmp/ctfbasis-cookies.txt -X POST http://api.127.0.0.1.nip.io:8080/api/auth/login -H "Content-Type: application/json" -d '{"username":"admin1","password":"password123"}' | jq -r .access_token)
 
 # 4. Pwn 問題の作成 -> tar アップロード -> 公開 -> インスタンス起動
 PWN_CHALL_ID=$(curl -sS -X POST http://api.127.0.0.1.nip.io:8080/api/challenges -H "Authorization: Bearer ${AUTHOR_JWT}" -H "Content-Type: application/json" -d '{"title":"pwn-test","description":"test","category":"pwn","difficulty":"easy","type":"pwn"}' | jq -r .id)
@@ -123,7 +130,7 @@ SSH_INST_ID=$(curl -sS -X POST "http://api.127.0.0.1.nip.io:8080/api/challenges/
 
 # 6. Web (web_private) 問題の作成 -> tar アップロード -> 公開 -> インスタンス起動
 WEB_CHALL_ID=$(curl -sS -X POST http://api.127.0.0.1.nip.io:8080/api/challenges -H "Authorization: Bearer ${AUTHOR_JWT}" -H "Content-Type: application/json" -d '{"title":"web-test","description":"test","category":"web","difficulty":"easy","type":"web_private"}' | jq -r .id)
-curl -sS -X POST "http://api.127.0.0.1.nip.io:8080/api/challenges/${WEB_CHALL_ID}/artifact" -H "Authorization: Bearer ${AUTHOR_JWT}" -F "internal_port=80" -F "file=@/tmp/web-test.tar" | jq '{id,image,internal_port}'
+curl -sS -X POST "http://api.127.0.0.1.nip.io:8080/api/challenges/${WEB_CHALL_ID}/artifact" -H "Authorization: Bearer ${AUTHOR_JWT}" -F "internal_port=8080" -F "file=@/tmp/web-test.tar" | jq '{id,image,internal_port}'
 curl -sS -X POST "http://api.127.0.0.1.nip.io:8080/api/challenges/${WEB_CHALL_ID}/publish" -H "Authorization: Bearer ${AUTHOR_JWT}" > /dev/null
 WEB_INST_ID=$(curl -sS -X POST "http://api.127.0.0.1.nip.io:8080/api/challenges/${WEB_CHALL_ID}/instances" -H "Authorization: Bearer ${AUTHOR_JWT}" | jq -r .id)
 
@@ -154,14 +161,17 @@ curl -i -X POST "http://api.127.0.0.1.nip.io:8080/api/challenges/${PWN_CHALL_ID}
 
 ### Test 3: 問題コンテナ内からの横展開遮断（NetworkPolicy）
 
+`dev-k3d` ではクラスタ内 `ctf-system` の `postgres:5432`・`redis:6379` および他 `inst-*` Pod への通信が遮断され、SSH Pod の Egress は `challenge-api:8080` と DNS のみ許可されていることを確認します。
+
 ```bash
 PWN_POD_IP=$(kubectl get pod -n "inst-${PWN_INST_ID}" -o jsonpath='{.items[0].status.podIP}')
 kubectl exec -n "inst-${SSH_INST_ID}" deploy/challenge -- bash -c 'timeout 3 bash -c "cat < /dev/null > /dev/tcp/postgres.ctf-system.svc.cluster.local/5432" && echo "NG: PG REACHABLE" || echo "OK: PG BLOCKED"'
+kubectl exec -n "inst-${SSH_INST_ID}" deploy/challenge -- bash -c 'timeout 3 bash -c "cat < /dev/null > /dev/tcp/redis.ctf-system.svc.cluster.local/6379" && echo "NG: REDIS REACHABLE" || echo "OK: REDIS BLOCKED"'
 kubectl exec -n "inst-${SSH_INST_ID}" deploy/challenge -- bash -c "timeout 3 bash -c 'cat < /dev/null > /dev/tcp/${PWN_POD_IP}/9999' && echo 'NG: OTHER POD REACHABLE' || echo 'OK: OTHER POD BLOCKED'"
 kubectl describe networkpolicy -n "inst-${SSH_INST_ID}" challenge
 ```
 
-- **合格**: `postgres:5432`・他 `inst-*` Pod IP が `OK: ... BLOCKED`、SSH Pod の Egress は `app=challenge-api` / `Port: 8080/TCP` のみ許可。
+- **合格**: `postgres:5432`・`redis:6379`・他 `inst-*` Pod IP がすべて `OK: ... BLOCKED`、SSH Pod の Egress は `app=challenge-api` / `Port: 8080/TCP`（および DNS）のみ許可。
 
 ### Test 4: インスタンス固有 HMAC トークンの他インスタンス拒否
 
@@ -173,15 +183,16 @@ curl -i -X POST "http://api.127.0.0.1.nip.io:8080/internal/instances/${SSH_INST_
 
 - **合格**: 両方とも `HTTP/1.1 401 Unauthorized`。
 
-### Test 5: シェル奪取後の行動制限（Pod Hardening）
+### Test 5: シェル奪取後の行動制限（Pod Hardening & PSA `baseline`）
 
 ```bash
 kubectl exec -n "inst-${PWN_INST_ID}" deploy/challenge -- sh -c 'id; touch /root_write_test 2>&1 || true; touch /tmp/ok_test && echo "/tmp write OK"; ls /var/run/secrets/kubernetes.io/serviceaccount 2>&1 || true'
+kubectl get ns "inst-${PWN_INST_ID}" --show-labels
 ```
 
-- **合格**: `uid=1000(ctf)`、`/` 書込不可 (`Read-only file system`)、`/tmp` 書込可、`serviceaccount` 不在。
+- **合格**: `uid=1000(ctf)`、`/` 書込不可 (`Read-only file system`)、`/tmp` 書込可、`serviceaccount` 不在、かつ `inst-*` Namespace に `pod-security.kubernetes.io/enforce=baseline` が付与されていること。
 
-### Test 6: `ValidatingAdmissionPolicy` ガードレール（特権 Pod & `nodeSelector` 必須）
+### Test 6: `ValidatingAdmissionPolicy` ガードレール（特権/危険設定 & `nodeSelector` 必須）
 
 標準 CNI の `k3d` では Cilium CRD が無いため `validating-admission-policy.yaml` を直接適用します（Cilium 導入済みなら `kubectl apply -k k8s/platform/policies`）。
 
@@ -189,11 +200,12 @@ kubectl exec -n "inst-${PWN_INST_ID}" deploy/challenge -- sh -c 'id; touch /root
 kubectl apply -f k8s/platform/policies/validating-admission-policy.yaml
 kubectl create namespace inst-vap-test
 kubectl -n inst-vap-test run priv-escape --image=alpine:3.20 --overrides='{"spec":{"containers":[{"name":"priv-escape","image":"alpine:3.20","command":["sleep","60"],"securityContext":{"privileged":true}}]}}'
+kubectl -n inst-vap-test run cap-escape --image=alpine:3.20 --overrides='{"spec":{"automountServiceAccountToken":false,"containers":[{"name":"cap-escape","image":"alpine:3.20","command":["sleep","60"],"securityContext":{"capabilities":{"add":["SYS_ADMIN"]}}}]}}'
 kubectl delete namespace inst-vap-test
 kubectl -n ctf-system run no-selector-test --image=alpine:3.20 --restart=Never -- sleep 10
 ```
 
-- **合格**: `priv-escape` が `deny-privileged-challenge-pods` で拒否され、`no-selector-test` が `require-system-pool-selector` で拒否される。
+- **合格**: `priv-escape` および `cap-escape` が `deny-privileged-challenge-pods` で拒否され、`no-selector-test` が `require-system-pool-selector` で拒否される。
 
 ---
 
@@ -203,5 +215,5 @@ kubectl -n ctf-system run no-selector-test --image=alpine:3.20 --restart=Never -
 k3d cluster stop ctfbasis-dev
 k3d cluster start ctfbasis-dev
 k3d cluster delete ctfbasis-dev
-rm -f /tmp/pwn-test.tar /tmp/ssh-test.tar /tmp/web-test.tar
+rm -f /tmp/pwn-test.tar /tmp/ssh-test.tar /tmp/web-test.tar /tmp/ctfbasis-cookies.txt
 ```

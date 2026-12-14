@@ -32,14 +32,20 @@ func respondServiceError(op string, err error) error {
 		return echo.NewHTTPError(http.StatusForbidden, "forbidden")
 	case errors.Is(err, service.ErrInstanceNotFound):
 		return echo.NewHTTPError(http.StatusNotFound, "instance not found")
-	case errors.Is(err, service.ErrRuntimeUnavailable):
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "runtime driver unavailable")
+	case errors.Is(err, service.ErrChallengeNotFound):
+		return echo.NewHTTPError(http.StatusNotFound, "challenge not found")
+	case errors.Is(err, service.ErrRuntimeUnavailable),
+		errors.Is(err, service.ErrNoFreeTCPPort),
+		errors.Is(err, service.ErrClusterCapacityReached):
+		return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, service.ErrChallengeNotReady),
 		errors.Is(err, service.ErrChallengeImageNotConfigured),
 		errors.Is(err, service.ErrChallengeTypeNotSpawnable),
-		errors.Is(err, service.ErrInvalidChallengeInput):
+		errors.Is(err, service.ErrInvalidChallengeInput),
+		errors.Is(err, service.ErrInvalidInput):
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-	case errors.Is(err, service.ErrChallengeCleanupFailed):
+	case errors.Is(err, service.ErrChallengeCleanupFailed),
+		errors.Is(err, service.ErrInvalidInstanceState):
 		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	case errors.Is(err, service.ErrMaxInstancesExceeded):
 		return echo.NewHTTPError(http.StatusTooManyRequests, err.Error())

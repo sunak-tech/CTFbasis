@@ -1051,3 +1051,194 @@ func TestDriver_NodePortExternalTrafficPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestDriver_DestroyPerUserDeletesServiceBeforeNamespace(t *testing.T) {
+	ctx := context.Background()
+	driver, client, _ := newTestDriver(nil)
+
+	_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+		InstanceID:     "destroy-order-1",
+		UserID:         "user-1",
+		ChallengeID:    "chall-ssh",
+		ChallengeType:  runtime.TypeSSH,
+		Image:          "registry.local/challenges/ssh@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+		InternalPort:   22,
+		NodePort:       32000,
+		ResourceCPU:    "500m",
+		ResourceMemory: "256Mi",
+	})
+	if err != nil {
+		t.Fatalf("Spawn failed: %v", err)
+	}
+
+	client.ClearActions()
+
+	if err := driver.Destroy(ctx, runtime.InstanceRef{
+		InstanceID:    "destroy-order-1",
+		ChallengeID:   "chall-ssh",
+		ChallengeType: runtime.TypeSSH,
+	}); err != nil {
+		t.Fatalf("Destroy failed: %v", err)
+	}
+
+	var deleteOrder []string
+	for _, act := range client.Actions() {
+		if act.GetVerb() == "delete" {
+			deleteOrder = append(deleteOrder, act.GetResource().Resource)
+		}
+	}
+	wantOrder := []string{"services", "namespaces"}
+	if !reflect.DeepEqual(deleteOrder, wantOrder) {
+		t.Fatalf("delete order = %v, want %v", deleteOrder, wantOrder)
+	}
+
+	// Service / Namespace が既に存在しない場合（NotFound）でも成功すること。
+	if err := driver.Destroy(ctx, runtime.InstanceRef{
+		InstanceID:    "destroy-order-1",
+		ChallengeID:   "chall-ssh",
+		ChallengeType: runtime.TypeSSH,
+	}); err != nil {
+		t.Fatalf("second Destroy should ignore NotFound, got: %v", err)
+	}
+}
+
+func TestDriver_WebRequireNonRootToggle(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name           string
+		requireNonRoot bool
+		wantNonRoot    *bool
+	}{
+		{name: "default false leaves RunAsNonRoot nil", requireNonRoot: false, wantNonRoot: nil},
+		{name: "true enforces RunAsNonRoot=true", requireNonRoot: true, wantNonRoot: boolPtr(true)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, client, _ := newTestDriver(&config.Config{
+				BaseDomain:        "challs.example.com",
+				WebRequireNonRoot: tc.requireNonRoot,
+			})
+			_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+				InstanceID:     "web-nonroot-test",
+				ChallengeID:    "web-nonroot-test",
+				ChallengeType:  runtime.TypeWebShared,
+				Image:          "reg:5000/challenges/web@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+				InternalPort:   8080,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			})
+			if err != nil {
+				t.Fatalf("Spawn failed: %v", err)
+			}
+			dep, err := client.AppsV1().Deployments(sharedNamespace).Get(ctx, challengeName("web-nonroot-test"), metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get deployment: %v", err)
+			}
+			got := dep.Spec.Template.Spec.Containers[0].SecurityContext.RunAsNonRoot
+			if tc.wantNonRoot == nil && got != nil {
+				t.Fatalf("expected RunAsNonRoot nil, got %v", *got)
+			}
+			if tc.wantNonRoot != nil && (got == nil || *got != *tc.wantNonRoot) {
+				t.Fatalf("expected RunAsNonRoot=%v, got %v", *tc.wantNonRoot, got)
+			}
+		})
+	}
+}
+
+func TestDriver_NamespacePSAndCTFTypeLabels(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name          string
+		challengeType runtime.ChallengeType
+		instanceID    string
+		challengeID   string
+		internalPort  int
+		nodePort      int
+		wantNamespace string
+		wantCTFType   string
+	}{
+		{
+			name:          "web_shared sets ctf/type=shared and PSA baseline on ctf-shared",
+			challengeType: runtime.TypeWebShared,
+			instanceID:    "chall-shared-1",
+			challengeID:   "chall-shared-1",
+			internalPort:  8080,
+			wantNamespace: sharedNamespace,
+			wantCTFType:   "shared",
+		},
+		{
+			name:          "web_private sets ctf/type=per-user-web and PSA baseline",
+			challengeType: runtime.TypeWebPrivate,
+			instanceID:    "ns-webpriv-1",
+			challengeID:   "chall-webpriv-1",
+			internalPort:  8000,
+			wantNamespace: "inst-ns-webpriv-1",
+			wantCTFType:   "per-user-web",
+		},
+		{
+			name:          "pwn sets ctf/type=per-user-pwn and PSA baseline",
+			challengeType: runtime.TypePwn,
+			instanceID:    "ns-pwn-1",
+			challengeID:   "chall-pwn-1",
+			internalPort:  9999,
+			nodePort:      30400,
+			wantNamespace: "inst-ns-pwn-1",
+			wantCTFType:   "per-user-pwn",
+		},
+		{
+			name:          "ssh sets ctf/type=per-user-ssh and PSA baseline",
+			challengeType: runtime.TypeSSH,
+			instanceID:    "ns-ssh-1",
+			challengeID:   "chall-ssh-1",
+			internalPort:  22,
+			nodePort:      32200,
+			wantNamespace: "inst-ns-ssh-1",
+			wantCTFType:   "per-user-ssh",
+		},
+		{
+			name:          "boot2root sets ctf/type=per-user-ssh and PSA baseline",
+			challengeType: runtime.TypeBoot2Root,
+			instanceID:    "ns-b2r-1",
+			challengeID:   "chall-b2r-1",
+			internalPort:  22,
+			nodePort:      32201,
+			wantNamespace: "inst-ns-b2r-1",
+			wantCTFType:   "per-user-ssh",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, client, _ := newTestDriver(nil)
+
+			_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+				InstanceID:     tc.instanceID,
+				UserID:         "user-psa-1",
+				ChallengeID:    tc.challengeID,
+				ChallengeType:  tc.challengeType,
+				Image:          "reg:5000/challenges/test@sha256:6666666666666666666666666666666666666666666666666666666666666666",
+				InternalPort:   tc.internalPort,
+				NodePort:       tc.nodePort,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			})
+			if err != nil {
+				t.Fatalf("Spawn(%s) failed: %v", tc.challengeType, err)
+			}
+
+			ns, err := client.CoreV1().Namespaces().Get(ctx, tc.wantNamespace, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get namespace %q: %v", tc.wantNamespace, err)
+			}
+			if got := ns.Labels["ctf/type"]; got != tc.wantCTFType {
+				t.Fatalf("namespace %q label ctf/type = %q, want %q", tc.wantNamespace, got, tc.wantCTFType)
+			}
+			if got := ns.Labels["pod-security.kubernetes.io/enforce"]; got != "baseline" {
+				t.Fatalf("namespace %q label pod-security.kubernetes.io/enforce = %q, want %q", tc.wantNamespace, got, "baseline")
+			}
+		})
+	}
+}

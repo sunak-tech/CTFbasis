@@ -1,4 +1,8 @@
-# CTFd SSO連携の契約仕様
+# CTFd SSO連携の契約仕様（旧版アーカイブ v1）
+
+> [!WARNING]
+> **アーカイブ文書**: 本ファイルは `nonce` リプレイ防止および `HttpOnly` Refresh Cookie 導入前の旧仕様（v1）です。
+> 現行の実装・契約仕様については **[docs/ctfd-sso-contract.md](../ctfd-sso-contract.md)** を参照してください。
 
 ## 目的
 

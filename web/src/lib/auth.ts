@@ -1,9 +1,20 @@
-import type { TokenPair } from "./types";
+import { clearKnownInstances } from "./instance-tracker";
+import type { AccessTokenResponse, AuthConfig } from "./types";
 
 const ACCESS_TOKEN_KEY = "ctfbasis_access_token";
-const REFRESH_TOKEN_KEY = "ctfbasis_refresh_token";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
+
+let refreshInFlight: Promise<boolean> | null = null;
+
+export class AuthError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+    this.name = "AuthError";
+  }
+}
 
 interface JwtClaims {
   user_id: string;
@@ -23,7 +34,7 @@ function decodeJwtPayload(token: string): JwtClaims | null {
       atob(padded)
         .split("")
         .map((c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0"))
-        .join("")
+        .join(""),
     );
     return JSON.parse(json) as JwtClaims;
   } catch {
@@ -31,9 +42,9 @@ function decodeJwtPayload(token: string): JwtClaims | null {
   }
 }
 
-export function saveTokens(pair: TokenPair): void {
-  localStorage.setItem(ACCESS_TOKEN_KEY, pair.access_token);
-  localStorage.setItem(REFRESH_TOKEN_KEY, pair.refresh_token);
+export function saveAccessToken(accessToken: string): void {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
 }
 
 export function getAccessToken(): string | null {
@@ -41,14 +52,9 @@ export function getAccessToken(): string | null {
   return localStorage.getItem(ACCESS_TOKEN_KEY);
 }
 
-export function getRefreshToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem(REFRESH_TOKEN_KEY);
-}
-
 export function clearTokens(): void {
+  if (typeof window === "undefined") return;
   localStorage.removeItem(ACCESS_TOKEN_KEY);
-  localStorage.removeItem(REFRESH_TOKEN_KEY);
 }
 
 export function getRole(): string | null {
@@ -64,81 +70,131 @@ export function getUserID(): string | null {
 }
 
 export function isAuthenticated(): boolean {
-  return getAccessToken() !== null;
+  const token = getAccessToken();
+  if (!token) return false;
+  const claims = decodeJwtPayload(token);
+  if (!claims || typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) {
+    return false;
+  }
+  return claims.exp * 1000 > Date.now();
+}
+
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/config`, {
+    credentials: "include",
+  });
+  if (!res.ok) {
+    throw new AuthError(res.status, "認証設定の取得に失敗しました");
+  }
+  return (await res.json()) as AuthConfig;
 }
 
 export async function login(username: string, password: string): Promise<void> {
   const res = await fetch(`${API_BASE_URL}/api/auth/login`, {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.message ?? "ログインに失敗しました");
+    throw new AuthError(res.status, body.message ?? "ログインに失敗しました");
   }
-  const pair = (await res.json()) as TokenPair;
-  saveTokens(pair);
+  const data = (await res.json()) as AccessTokenResponse;
+  saveAccessToken(data.access_token);
 }
 
 export async function register(username: string, password: string): Promise<void> {
   const res = await fetch(`${API_BASE_URL}/api/auth/register`, {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.message ?? "登録に失敗しました");
+    throw new AuthError(res.status, body.message ?? "登録に失敗しました");
   }
-  const pair = (await res.json()) as TokenPair;
-  saveTokens(pair);
+  const data = (await res.json()) as AccessTokenResponse;
+  saveAccessToken(data.access_token);
 }
 
 export interface CTFdSSOParams {
   ctfd_user_id: number;
   username: string;
   timestamp: number;
+  nonce: string;
   signature: string;
 }
 
 // CTFd側プラグイン(別実装、docs/ctfd-sso-contract.md参照)が発行した署名付き
-// パラメータを検証してもらい、成功すればトークンペアを保存する。
+// パラメータを検証してもらい、成功すればアクセストークンを保存する
+// （リフレッシュトークンは HttpOnly Cookie として自動保存される）。
 export async function loginWithCTFdSSO(params: CTFdSSOParams): Promise<void> {
   const res = await fetch(`${API_BASE_URL}/api/auth/sso/ctfd`, {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.message ?? "CTFd連携でのログインに失敗しました");
+    throw new AuthError(res.status, body.message ?? "CTFd連携でのログインに失敗しました");
   }
-  const pair = (await res.json()) as TokenPair;
-  saveTokens(pair);
+  const data = (await res.json()) as AccessTokenResponse;
+  saveAccessToken(data.access_token);
 }
 
-export function logout(): void {
-  clearTokens();
-  window.location.href = "/login";
-}
-
-// api-client.ts の401リトライから呼ばれる。refresh_token を使って新しい
-// トークンペアを取得し保存する。失敗したらトークンを破棄する。
-export async function refreshTokens(): Promise<boolean> {
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) return false;
-
-  const res = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  });
-  if (!res.ok) {
+export async function logout(): Promise<void> {
+  try {
+    await fetch(`${API_BASE_URL}/api/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+    });
+  } catch {
+    // best-effort: 通信エラーでもローカル状態を消去してログイン画面へ遷移する
+  } finally {
     clearTokens();
-    return false;
+    clearKnownInstances();
+    if (typeof window !== "undefined") {
+      window.location.href = "/login";
+    }
   }
-  const pair = (await res.json()) as TokenPair;
-  saveTokens(pair);
-  return true;
+}
+
+// api-client.ts の401リトライや保護レイアウトから呼ばれる。HttpOnly Cookie に
+// 格納された refresh_token を使って新しい access_token を取得・保存する。
+// 同時発火時は single-flight で1リクエストにまとめる。
+export function refreshTokens(): Promise<boolean> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) {
+        clearTokens();
+        return false;
+      }
+      const data = (await res.json()) as AccessTokenResponse;
+      if (!data?.access_token) {
+        clearTokens();
+        return false;
+      }
+      saveAccessToken(data.access_token);
+      return true;
+    } catch {
+      return false;
+    }
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+
+  return refreshInFlight;
 }

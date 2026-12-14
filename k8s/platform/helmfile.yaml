@@ -1,6 +1,14 @@
 # CTFbasis Track A - Cluster Platform Add-ons (Helmfile)
-# ArgoCD migration-ready platform layer.
-# Usage: helmfile -f k8s/platform/helmfile.yaml sync
+# 2-stage bootstrap workflow (avoids circular dependency on internal CA / Zot credentials):
+#   1. helmfile -f k8s/platform/helmfile.yaml -l stage=base sync
+#   2. kubectl apply -f k8s/platform/cert-manager/internal-ca.yaml
+#      (and create the zot-htpasswd Secret in ctf-system)
+#   3. helmfile -f k8s/platform/helmfile.yaml -l stage=registry sync
+#
+# Optional add-ons (not required for core platform operation):
+#   - ArgoCD (if adopted, scope it to k8s/apps/overlays/prod-proxmox and k8s/platform/policies/)
+#   - Extended monitoring (kube-prometheus-stack, Loki, Alloy, Tetragon;
+#     baseline observability uses metrics-server + /admin + Cilium Hubble)
 
 repositories:
   - name: cilium
@@ -15,6 +23,8 @@ repositories:
 releases:
   - name: cilium
     namespace: kube-system
+    labels:
+      stage: base
     chart: cilium/cilium
     version: "1.16.5"
     values:
@@ -23,6 +33,8 @@ releases:
   - name: cert-manager
     namespace: cert-manager
     createNamespace: true
+    labels:
+      stage: base
     chart: jetstack/cert-manager
     version: "v1.16.2"
     needs:
@@ -32,6 +44,8 @@ releases:
 
   - name: traefik
     namespace: kube-system
+    labels:
+      stage: base
     chart: traefik/traefik
     version: "33.2.1"
     needs:
@@ -42,6 +56,8 @@ releases:
   - name: zot
     namespace: ctf-system
     createNamespace: true
+    labels:
+      stage: registry
     chart: project-zot/zot
     version: "0.1.68"
     needs:
@@ -49,5 +65,5 @@ releases:
     values:
       - ./zot/values.yaml
 
-  # Phase 6 (deferred): Tetragon eBPF runtime security & observability stack
-  # (kube-prometheus-stack, loki, alloy) will be added here in a future phase.
+  # Optional add-ons (deferred): Tetragon eBPF runtime security, ArgoCD,
+  # and extended observability stack (kube-prometheus-stack, loki, alloy).

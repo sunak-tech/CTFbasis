@@ -2,7 +2,11 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"net"
+	"net/url"
+	"strconv"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -13,19 +17,28 @@ import (
 type DB struct {
 	Queries *sqlcgen.Queries
 	Pool    *pgxpool.Pool
+	SqlDB   *sql.DB
+}
+
+func buildDSN(cfg *config.Config) string {
+	sslMode := cfg.PostgresSSLMode
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+	u := &url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(cfg.PostgresUser, cfg.PostgresPassword),
+		Host:   net.JoinHostPort(cfg.PostgresHost, strconv.Itoa(cfg.PostgresPort)),
+		Path:   "/" + cfg.PostgresDB,
+	}
+	q := u.Query()
+	q.Set("sslmode", sslMode)
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func New(ctx context.Context, cfg *config.Config) (*DB, error) {
-	dsn := fmt.Sprintf(
-		"host=%s port=%d dbname=%s user=%s password=%s sslmode=disable",
-		cfg.PostgresHost,
-		cfg.PostgresPort,
-		cfg.PostgresDB,
-		cfg.PostgresUser,
-		cfg.PostgresPassword,
-	)
-
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := pgxpool.New(ctx, buildDSN(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("pgxpool.New: %w", err)
 	}
@@ -38,5 +51,6 @@ func New(ctx context.Context, cfg *config.Config) (*DB, error) {
 	return &DB{
 		Queries: sqlcgen.New(sqlDB),
 		Pool:    pool,
+		SqlDB:   sqlDB,
 	}, nil
 }

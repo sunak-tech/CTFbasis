@@ -21,6 +21,15 @@ func (h *Handler) ListAdminInstances(c echo.Context) error {
 	return c.JSON(http.StatusOK, instances)
 }
 
+// DeleteAdminInstance は管理者が所有者を問わず任意インスタンスを強制破棄する
+// (DELETE /api/admin/instances/:id, admin ロールのみ)。
+func (h *Handler) DeleteAdminInstance(c echo.Context) error {
+	if err := h.InstanceService.ForceDestroyInstance(c.Request().Context(), c.Param("id")); err != nil {
+		return respondServiceError("DeleteAdminInstance", err)
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
 // adminUserView は ListAdminUsers のレスポンス。hashed_password は含めない。
 type adminUserView struct {
 	ID        uuid.UUID `json:"id"`

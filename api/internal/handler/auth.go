@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,13 +24,20 @@ import (
 // username の重複を 500 ではなく 409 として返すために使う。
 const pgUniqueViolationCode = "23505"
 
+const (
+	RefreshTokenCookieName   = "ctfbasis_refresh_token"
+	refreshTokenCookiePath   = "/api/auth"
+	refreshTokenCookieMaxAge = 7 * 24 * 3600
+	minSSONonceLength        = 16
+)
+
 type loginRequest struct {
 	Username string `json:"username" validate:"required"`
 	Password string `json:"password" validate:"required"`
 }
 
 type refreshRequest struct {
-	RefreshToken string `json:"refresh_token" validate:"required"`
+	RefreshToken string `json:"refresh_token"`
 }
 
 type registerRequest struct {
@@ -36,9 +45,51 @@ type registerRequest struct {
 	Password string `json:"password" validate:"required"`
 }
 
+type accessTokenResponse struct {
+	AccessToken string `json:"access_token"`
+}
+
+type authConfigResponse struct {
+	AllowSelfRegister bool `json:"allow_self_register"`
+}
+
+func (h *Handler) setRefreshTokenCookie(c echo.Context, token string) {
+	c.SetCookie(&http.Cookie{
+		Name:     RefreshTokenCookieName,
+		Value:    token,
+		Path:     refreshTokenCookiePath,
+		MaxAge:   refreshTokenCookieMaxAge,
+		HttpOnly: true,
+		Secure:   h.Cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (h *Handler) clearRefreshTokenCookie(c echo.Context) {
+	c.SetCookie(&http.Cookie{
+		Name:     RefreshTokenCookieName,
+		Value:    "",
+		Path:     refreshTokenCookiePath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   h.Cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// AuthConfig godoc
+// GET /api/auth/config
+// ログイン・登録画面が参照する公開認証設定を返す（認証不要）。
+func (h *Handler) AuthConfig(c echo.Context) error {
+	return c.JSON(http.StatusOK, authConfigResponse{
+		AllowSelfRegister: h.Cfg.AllowSelfRegister,
+	})
+}
+
 // Login godoc
 // POST /api/auth/login
-// username + password を受け取り、JWT ペア（access + refresh）を返す。
+// username + password を受け取り、リフレッシュトークンを HttpOnly Cookie に設定して
+// アクセストークンのみを JSON で返す。
 func (h *Handler) Login(c echo.Context) error {
 	var req loginRequest
 	if err := c.Bind(&req); err != nil {
@@ -60,14 +111,15 @@ func (h *Handler) Login(c echo.Context) error {
 		return echo.ErrInternalServerError
 	}
 
-	return c.JSON(http.StatusOK, pair)
+	h.setRefreshTokenCookie(c, pair.RefreshToken)
+	return c.JSON(http.StatusOK, accessTokenResponse{AccessToken: pair.AccessToken})
 }
 
 // Register godoc
 // POST /api/auth/register
 // username + password で role=player のユーザーを新規作成し、登録直後に
-// トークンペアを返す（自動ログイン）。author への昇格は admin が
-// PATCH /api/admin/users/:id/role で行う（UpdateUserRoleAdmin 参照）。
+// HttpOnly Cookie でリフレッシュトークンを設定しアクセストークンを返す（自動ログイン）。
+// author への昇格は admin が PATCH /api/admin/users/:id/role で行う（UpdateUserRoleAdmin 参照）。
 func (h *Handler) Register(c echo.Context) error {
 	if !h.Cfg.AllowSelfRegister {
 		return echo.NewHTTPError(http.StatusForbidden, "self registration is disabled")
@@ -104,21 +156,32 @@ func (h *Handler) Register(c echo.Context) error {
 		return echo.ErrInternalServerError
 	}
 
-	return c.JSON(http.StatusCreated, pair)
+	h.setRefreshTokenCookie(c, pair.RefreshToken)
+	return c.JSON(http.StatusCreated, accessTokenResponse{AccessToken: pair.AccessToken})
+}
+
+// Logout godoc
+// POST /api/auth/logout
+// リフレッシュトークン Cookie を破棄して 204 No Content を返す。
+func (h *Handler) Logout(c echo.Context) error {
+	h.clearRefreshTokenCookie(c)
+	return c.NoContent(http.StatusNoContent)
 }
 
 type ssoCTFdRequest struct {
 	CTFdUserID int64  `json:"ctfd_user_id" validate:"required"`
 	Username   string `json:"username" validate:"required"`
 	Timestamp  int64  `json:"timestamp" validate:"required"`
+	Nonce      string `json:"nonce" validate:"required"`
 	Signature  string `json:"signature" validate:"required"`
 }
 
 // SSOCTFd godoc
 // POST /api/auth/sso/ctfd
 // CTFd 側プラグイン（別リポジトリ、契約は docs/ctfd-sso-contract.md）が
-// CTFD_SSO_SECRET で署名したリクエストを検証し、対応する CTFbasis ユーザー
-// のトークンペアを返す。初回アクセス時は role=player でユーザーを自動作成する。
+// CTFD_SSO_SECRET で署名したリクエストを検証し、nonce を原子的に消費した上で
+// 対応する CTFbasis ユーザーのリフレッシュ Cookie を設定しアクセストークンを返す。
+// 初回アクセス時は role=player でユーザーを自動作成する。
 func (h *Handler) SSOCTFd(c echo.Context) error {
 	if h.Cfg.CTFdSSOSecret == "" {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "ctfd sso is not configured")
@@ -128,7 +191,7 @@ func (h *Handler) SSOCTFd(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return echo.ErrBadRequest
 	}
-	if req.CTFdUserID <= 0 || req.Username == "" || req.Timestamp <= 0 || req.Signature == "" {
+	if req.CTFdUserID <= 0 || req.Username == "" || req.Timestamp <= 0 || len(strings.TrimSpace(req.Nonce)) < minSSONonceLength || req.Signature == "" {
 		return echo.ErrBadRequest
 	}
 
@@ -140,12 +203,27 @@ func (h *Handler) SSOCTFd(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "sso token expired")
 	}
 
-	payload := fmt.Sprintf("%d:%s:%d", req.CTFdUserID, req.Username, req.Timestamp)
+	payload := fmt.Sprintf("%d:%s:%d:%s", req.CTFdUserID, req.Username, req.Timestamp, req.Nonce)
 	mac := hmac.New(sha256.New, []byte(h.Cfg.CTFdSSOSecret))
 	mac.Write([]byte(payload))
 	expected := hex.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(expected), []byte(req.Signature)) {
 		return echo.ErrUnauthorized
+	}
+
+	// リプレイ防止: NonceStore 未設定またはストア障害時は Fail-Closed (503) で拒否する。
+	if h.NonceStore == nil {
+		slog.Error("SSOCTFd: nonce store is not configured (fail-closed)")
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "sso replay protection unavailable")
+	}
+	nonceTTL := time.Duration(h.Cfg.CTFdSSOMaxSkewSeconds*2+60) * time.Second
+	consumed, err := h.NonceStore.Consume(c.Request().Context(), req.Nonce, nonceTTL)
+	if err != nil {
+		slog.Error("SSOCTFd: nonce store error (fail-closed)", "err", err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "sso replay protection unavailable")
+	}
+	if !consumed {
+		return echo.NewHTTPError(http.StatusUnauthorized, "sso nonce already used")
 	}
 
 	ctx := c.Request().Context()
@@ -193,19 +271,31 @@ func (h *Handler) SSOCTFd(c echo.Context) error {
 		return echo.ErrInternalServerError
 	}
 
-	return c.JSON(http.StatusOK, pair)
+	h.setRefreshTokenCookie(c, pair.RefreshToken)
+	return c.JSON(http.StatusOK, accessTokenResponse{AccessToken: pair.AccessToken})
 }
 
 // Refresh godoc
 // POST /api/auth/refresh
-// リフレッシュトークンを検証し、新しい JWT ペアを返す。
+// HttpOnly Cookie (ctfbasis_refresh_token) を優先し、不在・空の場合のみ
+// JSON ボディの refresh_token にフォールバックして検証・ローテーションする。
 func (h *Handler) Refresh(c echo.Context) error {
-	var req refreshRequest
-	if err := c.Bind(&req); err != nil {
-		return echo.ErrBadRequest
+	var refreshToken string
+	if cookie, err := c.Cookie(RefreshTokenCookieName); err == nil {
+		refreshToken = strings.TrimSpace(cookie.Value)
+	}
+	if refreshToken == "" {
+		var req refreshRequest
+		if err := c.Bind(&req); err != nil {
+			return echo.ErrBadRequest
+		}
+		refreshToken = strings.TrimSpace(req.RefreshToken)
+	}
+	if refreshToken == "" {
+		return echo.ErrUnauthorized
 	}
 
-	claims, err := auth.ParseClaims(req.RefreshToken, h.Cfg.JWTSecret)
+	claims, err := auth.ParseClaims(refreshToken, h.Cfg.JWTSecret)
 	if err != nil {
 		return echo.ErrUnauthorized
 	}
@@ -230,5 +320,6 @@ func (h *Handler) Refresh(c echo.Context) error {
 		return echo.ErrInternalServerError
 	}
 
-	return c.JSON(http.StatusOK, pair)
+	h.setRefreshTokenCookie(c, pair.RefreshToken)
+	return c.JSON(http.StatusOK, accessTokenResponse{AccessToken: pair.AccessToken})
 }

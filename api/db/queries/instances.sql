@@ -17,6 +17,11 @@ SELECT * FROM instances
 WHERE phase NOT IN ('terminating', 'terminated')
 ORDER BY created_at DESC;
 
+-- name: ListNonTerminatedInstances :many
+SELECT * FROM instances
+WHERE phase != 'terminated'
+ORDER BY created_at DESC;
+
 -- name: ListInstancesByUser :many
 SELECT * FROM instances WHERE user_id = $1 ORDER BY created_at DESC;
 
@@ -36,6 +41,10 @@ SELECT COUNT(*) FROM instances WHERE phase = 'running';
 SELECT COUNT(*) FROM instances
 WHERE user_id = $1
   AND phase NOT IN ('terminating', 'terminated');
+
+-- name: CountAllActiveInstances :one
+SELECT COUNT(*) FROM instances
+WHERE phase NOT IN ('terminating', 'terminated');
 
 -- name: CountInstancesByChallengeType :many
 SELECT c.type AS challenge_type, COUNT(i.id) AS count
@@ -60,4 +69,4 @@ RETURNING *;
 -- name: ListExpiredInstances :many
 SELECT * FROM instances
 WHERE (expires_at < NOW() AND phase NOT IN ('terminating', 'terminated'))
-   OR (phase = 'terminating' AND terminating_at < NOW() - INTERVAL '2 minutes');
+   OR (phase = 'terminating' AND (terminating_at IS NULL OR terminating_at < NOW() - INTERVAL '2 minutes'));

@@ -1,10 +1,15 @@
 package handler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
@@ -34,6 +39,38 @@ func (h *Handler) ListChallenges(c echo.Context) error {
 		slog.Error("ListChallenges: db error", "err", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list challenges")
 	}
+	views := make([]challengeView, 0, len(challenges))
+	for _, ch := range challenges {
+		views = append(views, h.toChallengeView(ch))
+	}
+	return c.JSON(http.StatusOK, views)
+}
+
+func (h *Handler) ListAuthorChallenges(c echo.Context) error {
+	userID, ok := c.Get(middleware.CtxUserID).(string)
+	if !ok || userID == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+	}
+	role, _ := c.Get(middleware.CtxRole).(string)
+
+	var (
+		challenges []sqlc.Challenge
+		err        error
+	)
+	if role == "admin" {
+		challenges, err = h.DB.Queries.ListAllChallenges(c.Request().Context())
+	} else {
+		authorUUID, parseErr := parseUUID(userID)
+		if parseErr != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid user id")
+		}
+		challenges, err = h.DB.Queries.ListChallengesByAuthor(c.Request().Context(), authorUUID)
+	}
+	if err != nil {
+		slog.Error("ListAuthorChallenges: db error", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list author challenges")
+	}
+
 	views := make([]challengeView, 0, len(challenges))
 	for _, ch := range challenges {
 		views = append(views, h.toChallengeView(ch))
@@ -138,21 +175,86 @@ func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 	}
 	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, int64(maxMB)<<20)
 
-	if err := c.Request().ParseMultipartForm(32 << 20); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "artifact exceeds maximum allowed size")
-		}
-		slog.Error("UploadChallengeArtifact: parse multipart form failed", "err", err)
-		return echo.NewHTTPError(http.StatusBadRequest, "failed to parse multipart form")
-	}
-	if c.Request().MultipartForm != nil {
-		defer func() {
-			_ = c.Request().MultipartForm.RemoveAll()
-		}()
+	// ParseMultipartForm は /tmp に一時ファイルを作った上でさらに service 層でコピーする
+	// 二重バッファリングになるため、MultipartReader で単一の一時ファイルへ直接ストリーミングする。
+	mr, err := c.Request().MultipartReader()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "failed to read multipart request")
 	}
 
-	portStr := c.FormValue("internal_port")
+	tempDir := os.Getenv("ARTIFACT_TMP_DIR")
+	if tempDir == "" {
+		tempDir = os.TempDir()
+	}
+
+	var (
+		portStr     string
+		tempPath    string
+		composeHash string
+	)
+	defer func() {
+		if tempPath != "" {
+			_ = os.Remove(tempPath)
+		}
+	}()
+
+	for {
+		part, partErr := mr.NextPart()
+		if errors.Is(partErr, io.EOF) {
+			break
+		}
+		if partErr != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(partErr, &maxBytesErr) {
+				return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "artifact exceeds maximum allowed size")
+			}
+			slog.Error("UploadChallengeArtifact: next part failed", "err", partErr)
+			return echo.NewHTTPError(http.StatusBadRequest, "failed to parse multipart form")
+		}
+
+		switch part.FormName() {
+		case "internal_port":
+			raw, readErr := io.ReadAll(io.LimitReader(part, 64))
+			_ = part.Close()
+			if readErr != nil {
+				return echo.NewHTTPError(http.StatusBadRequest, "failed to read internal_port")
+			}
+			portStr = strings.TrimSpace(string(raw))
+		case "file":
+			if tempPath != "" {
+				_ = os.Remove(tempPath)
+				tempPath = ""
+			}
+			tempFile, createErr := os.CreateTemp(tempDir, "challenge-artifact-*.tar")
+			if createErr != nil {
+				_ = part.Close()
+				slog.Error("UploadChallengeArtifact: create temp file failed", "err", createErr)
+				return echo.NewHTTPError(http.StatusInternalServerError, "failed to store uploaded file")
+			}
+			tempPath = tempFile.Name()
+			hasher := sha256.New()
+			_, copyErr := io.Copy(io.MultiWriter(tempFile, hasher), part)
+			closePartErr := part.Close()
+			closeFileErr := tempFile.Close()
+			if copyErr != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(copyErr, &maxBytesErr) {
+					return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "artifact exceeds maximum allowed size")
+				}
+				slog.Error("UploadChallengeArtifact: stream file failed", "err", copyErr)
+				return echo.NewHTTPError(http.StatusBadRequest, "failed to read uploaded file")
+			}
+			if closePartErr != nil || closeFileErr != nil {
+				slog.Error("UploadChallengeArtifact: close uploaded file failed", "part_err", closePartErr, "file_err", closeFileErr)
+				return echo.NewHTTPError(http.StatusInternalServerError, "failed to store uploaded file")
+			}
+			composeHash = hex.EncodeToString(hasher.Sum(nil))
+		default:
+			_, _ = io.Copy(io.Discard, part)
+			_ = part.Close()
+		}
+	}
+
 	if portStr == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "internal_port is required")
 	}
@@ -160,18 +262,11 @@ func (h *Handler) UploadChallengeArtifact(c echo.Context) error {
 	if err != nil || internalPort < 1 || internalPort > 65535 {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid internal_port")
 	}
-
-	fileHeader, err := c.FormFile("file")
-	if err != nil {
+	if tempPath == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "file is required")
 	}
-	file, err := fileHeader.Open()
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to open uploaded file")
-	}
-	defer file.Close()
 
-	challenge, err := h.ChallengeService.UploadArtifact(c.Request().Context(), challengeID, userID, role, file, internalPort)
+	challenge, err := h.ChallengeService.UploadArtifactFromFile(c.Request().Context(), challengeID, userID, role, tempPath, composeHash, internalPort)
 	if err != nil {
 		return respondServiceError("UploadChallengeArtifact", err)
 	}

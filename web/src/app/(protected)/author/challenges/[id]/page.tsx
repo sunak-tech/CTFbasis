@@ -3,7 +3,13 @@
 import { use, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { apiFetch, ApiError } from "@/lib/api-client";
-import { toChallenge, type ApiChallenge, type Challenge, type UpdateChallengeRequest } from "@/lib/types";
+import {
+  RUNTIME_CLASSES,
+  toChallenge,
+  type ApiChallenge,
+  type Challenge,
+  type UpdateChallengeRequest,
+} from "@/lib/types";
 
 export default function EditChallengePage({
   params,
@@ -23,6 +29,7 @@ export default function EditChallengePage({
   const [file, setFile] = useState<File | null>(null);
   const [internalPort, setInternalPort] = useState("");
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const [publishError, setPublishError] = useState<string | null>(null);
@@ -36,11 +43,13 @@ export default function EditChallengePage({
       const raw = await apiFetch<ApiChallenge>(`/api/challenges/${id}`);
       const c = toChallenge(raw);
       setChallenge(c);
+      setInternalPort(c.internalPort ? String(c.internalPort) : "");
       setUpdateForm({
         title: c.title,
         resource_cpu: c.resourceCpu,
         resource_memory: c.resourceMemory,
         ttl_seconds: c.ttlSeconds,
+        runtime_class: c.runtimeClass,
       });
     } catch (err) {
       setLoadError(err instanceof ApiError ? err.message : "取得に失敗しました");
@@ -73,6 +82,7 @@ export default function EditChallengePage({
   async function handleUpload(e: FormEvent) {
     e.preventDefault();
     setUploadError(null);
+    setUploadSuccess(null);
     if (!file) {
       setUploadError("ファイルを選択してください");
       return;
@@ -86,9 +96,20 @@ export default function EditChallengePage({
         method: "POST",
         rawBody: formData,
       });
-      setChallenge(toChallenge(raw));
+      const uploaded = toChallenge(raw);
+      setChallenge(uploaded);
+      setInternalPort(uploaded.internalPort ? String(uploaded.internalPort) : internalPort);
+      setUploadSuccess(
+        uploaded.published && uploaded.type === "web_shared"
+          ? "アップロードが完了し、公開中の web_shared Pod / Service を自動更新しました。"
+          : "アップロードが完了しました。",
+      );
     } catch (err) {
-      setUploadError(err instanceof ApiError ? err.message : "アップロードに失敗しました");
+      if (err instanceof ApiError && err.status === 413) {
+        setUploadError("アップロードサイズが上限を超えています（最大 512MB）");
+      } else {
+        setUploadError(err instanceof ApiError ? err.message : "アップロードに失敗しました");
+      }
     } finally {
       setUploading(false);
     }
@@ -196,6 +217,20 @@ export default function EditChallengePage({
               />
             </div>
           </div>
+          <div className="space-y-1">
+            <label className="text-sm font-medium">RuntimeClass</label>
+            <select
+              value={updateForm.runtime_class ?? ""}
+              onChange={(e) => setUpdateForm({ ...updateForm, runtime_class: e.target.value })}
+              className="w-full rounded border border-black/15 px-3 py-2 text-sm dark:border-white/20 dark:bg-black"
+            >
+              {RUNTIME_CLASSES.map((rc) => (
+                <option key={rc || "default"} value={rc}>
+                  {rc === "" ? "既定（クラスタデフォルト）" : rc}
+                </option>
+              ))}
+            </select>
+          </div>
           {updateError && <p className="text-sm text-red-600 dark:text-red-400">{updateError}</p>}
           <button
             type="submit"
@@ -220,20 +255,33 @@ export default function EditChallengePage({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-sm font-medium">internal_port</label>
+            <label className="text-sm font-medium">コンテナ内待受ポート (internal_port)</label>
             <input
               type="number"
+              min={1}
+              max={65535}
               required
+              placeholder="例: 80 / 9999 / 22"
               value={internalPort}
               onChange={(e) => setInternalPort(e.target.value)}
               className="w-full rounded border border-black/15 px-3 py-2 text-sm dark:border-white/20 dark:bg-black"
             />
+            <p className="text-xs text-black/60 dark:text-white/60">
+              コンテナ内でアプリが待ち受けるポート番号（例: 非root Web=8080/3000, pwn=9999, ssh=22）。実際の待受ポートと不一致だと 502/503 や接続拒否になります。web_shared / web_private の公開 URL のポート自体は変わらず、裏側のコンテナ転送先ポートのみ変更されます。
+            </p>
           </div>
           {challenge.image && (
             <p className="text-sm text-black/60 dark:text-white/60">
               現在のイメージ: <code>{challenge.image}</code>
+              {challenge.internalPort ? (
+                <>
+                  {" "}
+                  / 待受ポート: <code>{challenge.internalPort}</code>
+                </>
+              ) : null}
             </p>
           )}
+          {uploadSuccess && <p className="text-sm text-green-700 dark:text-green-400">{uploadSuccess}</p>}
           {uploadError && <p className="text-sm text-red-600 dark:text-red-400">{uploadError}</p>}
           <button
             type="submit"

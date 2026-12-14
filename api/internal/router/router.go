@@ -3,9 +3,11 @@ package router
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	"github.com/sunak-tech/CTFbasis/api/internal/auth"
 	"github.com/sunak-tech/CTFbasis/api/internal/config"
 	"github.com/sunak-tech/CTFbasis/api/internal/db"
 	"github.com/sunak-tech/CTFbasis/api/internal/handler"
@@ -53,20 +55,48 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 			http.MethodDelete,
 			http.MethodOptions,
 		},
-		AllowHeaders: []string{"*"},
+		AllowHeaders: []string{
+			echo.HeaderOrigin,
+			echo.HeaderContentType,
+			echo.HeaderAccept,
+			echo.HeaderAuthorization,
+			echo.HeaderXRequestedWith,
+		},
 	}))
 
-	h := handler.New(d, cfg, cs,is)
+	// --- Redis クライアント初期化（レート制限 & CTFd SSO nonce ストアで共有） ---
+	var (
+		rlStore    appmiddleware.RateLimitStore
+		nonceStore auth.NonceStore
+	)
+	if cfg.RedisURL != "" {
+		redisClient, rErr := appmiddleware.NewRedisClient(cfg.RedisURL, cfg.RedisPassword)
+		if rErr != nil {
+			slog.Warn("redis client init failed, rate limiting disabled and CTFd SSO fail-closed", "err", rErr)
+		} else if redisClient != nil {
+			if cfg.RateLimitAuthPerMin > 0 || cfg.RateLimitSpawnPerMin > 0 {
+				rlStore = appmiddleware.NewRedisRateLimitStore(redisClient)
+			}
+			nonceStore = auth.NewRedisNonceStore(redisClient)
+		}
+	}
+
+	h := handler.New(d, cfg, cs, is, nonceStore)
 
 	e.GET("/health", handler.Health)
 
 	api := e.Group("/api")
 
+	authRateLimit := appmiddleware.RateLimit(rlStore, "auth", cfg.RateLimitAuthPerMin, time.Minute, appmiddleware.KeyByClientIP)
+	spawnRateLimit := appmiddleware.RateLimit(rlStore, "spawn", cfg.RateLimitSpawnPerMin, time.Minute, appmiddleware.KeyByUserIDOrIP)
+
 	// 認証不要エンドポイント
-	authGroup := api.Group("/auth")
+	api.GET("/auth/config", h.AuthConfig)
+	authGroup := api.Group("/auth", authRateLimit)
 	authGroup.POST("/login", h.Login)
 	authGroup.POST("/refresh", h.Refresh)
 	authGroup.POST("/register", h.Register)
+	authGroup.POST("/logout", h.Logout)
 	authGroup.POST("/sso/ctfd", h.SSOCTFd)
 
 	// JWT 保護エンドポイント
@@ -83,7 +113,10 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	challenges.POST("/:id/publish", h.PublishChallenge, requireAuthor)
 	challenges.POST("/:id/unpublish", h.UnpublishChallenge, requireAuthor)
 	challenges.POST("/:id/artifact", h.UploadChallengeArtifact, requireAuthor)
-	challenges.POST("/:id/instances", h.SpawnInstance)
+	challenges.POST("/:id/instances", h.SpawnInstance, spawnRateLimit)
+
+	// author
+	protected.GET("/author/challenges", h.ListAuthorChallenges, requireAuthor)
 
 	// instances
 	// TODO: GetInstance / RestartInstance / DestroyInstance を実装する
@@ -93,9 +126,9 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	instances.DELETE("/:id", h.DestroyInstance)
 
 	// admin
-	// TODO: ListAdminInstances / ListAdminUsers / CleanupAdminInstances / AdminStats を実装する
 	admin := protected.Group("/admin", appmiddleware.RequireRole("admin"))
 	admin.GET("/instances", h.ListAdminInstances)
+	admin.DELETE("/instances/:id", h.DeleteAdminInstance)
 	admin.GET("/users", h.ListAdminUsers)
 	admin.POST("/cleanup", h.CleanupAdminInstances)
 	admin.GET("/stats", h.AdminStats)

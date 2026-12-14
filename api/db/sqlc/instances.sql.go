@@ -25,6 +25,18 @@ func (q *Queries) CountActiveInstancesByUser(ctx context.Context, userID uuid.UU
 	return count, err
 }
 
+const countAllActiveInstances = `-- name: CountAllActiveInstances :one
+SELECT COUNT(*) FROM instances
+WHERE phase NOT IN ('terminating', 'terminated')
+`
+
+func (q *Queries) CountAllActiveInstances(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countAllActiveInstances)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countInstancesByChallengeType = `-- name: CountInstancesByChallengeType :many
 SELECT c.type AS challenge_type, COUNT(i.id) AS count
 FROM instances i
@@ -249,7 +261,7 @@ func (q *Queries) ListAllInstances(ctx context.Context) ([]Instance, error) {
 const listExpiredInstances = `-- name: ListExpiredInstances :many
 SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances
 WHERE (expires_at < NOW() AND phase NOT IN ('terminating', 'terminated'))
-   OR (phase = 'terminating' AND terminating_at < NOW() - INTERVAL '2 minutes')
+   OR (phase = 'terminating' AND (terminating_at IS NULL OR terminating_at < NOW() - INTERVAL '2 minutes'))
 `
 
 func (q *Queries) ListExpiredInstances(ctx context.Context) ([]Instance, error) {
@@ -332,6 +344,47 @@ SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_po
 
 func (q *Queries) ListInstancesByUser(ctx context.Context, userID uuid.UUID) ([]Instance, error) {
 	rows, err := q.db.QueryContext(ctx, listInstancesByUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Instance{}
+	for rows.Next() {
+		var i Instance
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChallengeID,
+			&i.UserID,
+			&i.Phase,
+			&i.ConnType,
+			&i.ConnUrl,
+			&i.ConnHost,
+			&i.ConnPort,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.TerminatingAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNonTerminatedInstances = `-- name: ListNonTerminatedInstances :many
+SELECT id, challenge_id, user_id, phase, conn_type, conn_url, conn_host, conn_port, expires_at, created_at, terminating_at FROM instances
+WHERE phase != 'terminated'
+ORDER BY created_at DESC
+`
+
+func (q *Queries) ListNonTerminatedInstances(ctx context.Context) ([]Instance, error) {
+	rows, err := q.db.QueryContext(ctx, listNonTerminatedInstances)
 	if err != nil {
 		return nil, err
 	}

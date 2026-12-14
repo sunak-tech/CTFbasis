@@ -28,7 +28,11 @@ import (
 	"github.com/sunak-tech/CTFbasis/api/internal/runtime"
 )
 
-const sharedNamespace = "ctf-shared"
+const (
+	sharedNamespace      = "ctf-shared"
+	psaEnforceLabelKey   = "pod-security.kubernetes.io/enforce"
+	psaEnforceLabelValue = "baseline"
+)
 
 // perUserResourceName は per-user Namespace (inst-<instanceID>) 内で
 // 使う Deployment/Service/NetworkPolicy の固定名。Namespace 自体で一意性が
@@ -52,6 +56,7 @@ type Driver struct {
 	connectHost           string
 	defaultRuntimeClass   string
 	challengeNodePool     string
+	webRequireNonRoot     bool
 	ingressEntryPoint     string
 	ingressTLSEnabled     bool
 	ingressURLScheme      string
@@ -104,6 +109,7 @@ func NewWithClients(client kubernetes.Interface, dynamicClient dynamic.Interface
 		d.connectHost = cfg.ConnectHost
 		d.defaultRuntimeClass = cfg.DefaultRuntimeClass
 		d.challengeNodePool = cfg.ChallengeNodePool
+		d.webRequireNonRoot = cfg.WebRequireNonRoot
 		if ep := strings.TrimSpace(cfg.IngressEntryPoint); ep != "" {
 			d.ingressEntryPoint = ep
 		}
@@ -205,9 +211,10 @@ func (d *Driver) spawnWebPrivate(ctx context.Context, req runtime.SpawnRequest) 
 
 	namespace := instanceNamespace(req.InstanceID)
 	labels := map[string]string{
-		"ctf/type":      "per-user-web",
-		"ctf/user":      req.UserID,
-		"ctf/challenge": req.ChallengeID,
+		"ctf/type":         "per-user-web",
+		"ctf/user":         req.UserID,
+		"ctf/challenge":    req.ChallengeID,
+		psaEnforceLabelKey: psaEnforceLabelValue,
 	}
 	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
 		return nil, err
@@ -255,9 +262,10 @@ func (d *Driver) spawnPwn(ctx context.Context, req runtime.SpawnRequest) (conn *
 
 	namespace := instanceNamespace(req.InstanceID)
 	labels := map[string]string{
-		"ctf/type":      "per-user-pwn",
-		"ctf/user":      req.UserID,
-		"ctf/challenge": req.ChallengeID,
+		"ctf/type":         "per-user-pwn",
+		"ctf/user":         req.UserID,
+		"ctf/challenge":    req.ChallengeID,
+		psaEnforceLabelKey: psaEnforceLabelValue,
 	}
 	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
 		return nil, err
@@ -309,9 +317,10 @@ func (d *Driver) spawnSSH(ctx context.Context, req runtime.SpawnRequest) (conn *
 
 	namespace := instanceNamespace(req.InstanceID)
 	labels := map[string]string{
-		"ctf/type":      "per-user-ssh",
-		"ctf/user":      req.UserID,
-		"ctf/challenge": req.ChallengeID,
+		"ctf/type":         "per-user-ssh",
+		"ctf/user":         req.UserID,
+		"ctf/challenge":    req.ChallengeID,
+		psaEnforceLabelKey: psaEnforceLabelValue,
 	}
 	if err = d.ensureNamespaceNamed(ctx, namespace, labels); err != nil {
 		return nil, err
@@ -347,6 +356,11 @@ func (d *Driver) spawnSSH(ctx context.Context, req runtime.SpawnRequest) (conn *
 func (d *Driver) Destroy(ctx context.Context, ref runtime.InstanceRef) error {
 	if isPerUserNamespaceType(ref.ChallengeType) {
 		namespace := instanceNamespace(ref.InstanceID)
+		// NodePort は Namespace の非同期削除が完了するまで Service が握り続けるため、
+		// 先に Service を明示削除して即座に NodePort を解放する。
+		if err := d.client.CoreV1().Services(namespace).Delete(ctx, perUserResourceName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete service %s/%s: %w", namespace, perUserResourceName, err)
+		}
 		propagation := metav1.DeletePropagationForeground
 		err := d.client.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{PropagationPolicy: &propagation})
 		if err != nil && !apierrors.IsNotFound(err) {
@@ -509,7 +523,10 @@ func (d *Driver) CleanupOrphanNamespaces(ctx context.Context, activeIDs map[stri
 }
 
 func (d *Driver) ensureNamespace(ctx context.Context) error {
-	return d.ensureNamespaceNamed(ctx, sharedNamespace, nil)
+	return d.ensureNamespaceNamed(ctx, sharedNamespace, map[string]string{
+		"ctf/type":         "shared",
+		psaEnforceLabelKey: psaEnforceLabelValue,
+	})
 }
 
 func (d *Driver) ensureNamespaceNamed(ctx context.Context, name string, labels map[string]string) error {
@@ -559,7 +576,7 @@ func (d *Driver) reconcileDeployment(ctx context.Context, namespace, name string
 		return fmt.Errorf("parse memory quantity: %w", err)
 	}
 
-	containerSecCtx, volumes, volumeMounts := containerHardeningForType(req.ChallengeType)
+	containerSecCtx, volumes, volumeMounts := containerHardeningForType(req.ChallengeType, d.webRequireNonRoot)
 
 	podSpec := corev1.PodSpec{
 		AutomountServiceAccountToken: boolPtr(false),
@@ -628,7 +645,7 @@ func (d *Driver) reconcileDeployment(ctx context.Context, namespace, name string
 	return d.applyDeployment(ctx, namespace, deployment)
 }
 
-func containerHardeningForType(challengeType runtime.ChallengeType) (*corev1.SecurityContext, []corev1.Volume, []corev1.VolumeMount) {
+func containerHardeningForType(challengeType runtime.ChallengeType, webRequireNonRoot bool) (*corev1.SecurityContext, []corev1.Volume, []corev1.VolumeMount) {
 	switch challengeType {
 	case runtime.TypePwn:
 		tmpSizeLimit := resource.MustParse("64Mi")
@@ -664,6 +681,9 @@ func containerHardeningForType(challengeType runtime.ChallengeType) (*corev1.Sec
 				Drop: []corev1.Capability{"ALL"},
 				Add:  []corev1.Capability{"NET_BIND_SERVICE"},
 			},
+		}
+		if webRequireNonRoot {
+			secCtx.RunAsNonRoot = boolPtr(true)
 		}
 		return secCtx, nil, nil
 

@@ -12,6 +12,33 @@ import (
 	"github.com/google/uuid"
 )
 
+const consumeSSHCredentialsAtomic = `-- name: ConsumeSSHCredentialsAtomic :one
+WITH target AS (
+    SELECT sc.instance_id, sc.username, sc.plain_password
+    FROM ssh_credentials sc
+    WHERE sc.instance_id = $1
+    FOR UPDATE
+), cleared AS (
+    UPDATE ssh_credentials
+    SET plain_password = NULL
+    WHERE ssh_credentials.instance_id = $1
+      AND ssh_credentials.plain_password IS NOT NULL
+)
+SELECT username, plain_password FROM target
+`
+
+type ConsumeSSHCredentialsAtomicRow struct {
+	Username      string         `json:"username"`
+	PlainPassword sql.NullString `json:"plain_password"`
+}
+
+func (q *Queries) ConsumeSSHCredentialsAtomic(ctx context.Context, instanceID uuid.UUID) (ConsumeSSHCredentialsAtomicRow, error) {
+	row := q.db.QueryRowContext(ctx, consumeSSHCredentialsAtomic, instanceID)
+	var i ConsumeSSHCredentialsAtomicRow
+	err := row.Scan(&i.Username, &i.PlainPassword)
+	return i, err
+}
+
 const consumeSSHPlainPassword = `-- name: ConsumeSSHPlainPassword :one
 UPDATE ssh_credentials
 SET plain_password = NULL

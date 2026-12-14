@@ -1,9 +1,12 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { register } from "@/lib/auth";
+import { AuthError, fetchAuthConfig, register } from "@/lib/auth";
+
+const SELF_REGISTER_DISABLED_MESSAGE =
+  "現在、新規アカウント登録は無効化されています（CTFd 経由でログインしてください）";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -12,6 +15,21 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [allowSelfRegister, setAllowSelfRegister] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAuthConfig()
+      .then((cfg) => {
+        if (!cancelled) setAllowSelfRegister(cfg.allow_self_register);
+      })
+      .catch(() => {
+        if (!cancelled) setAllowSelfRegister(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -25,10 +43,40 @@ export default function RegisterPage() {
       await register(username, password);
       router.push("/challenges");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "登録に失敗しました");
+      if (err instanceof AuthError && err.status === 403) {
+        setError(SELF_REGISTER_DISABLED_MESSAGE);
+      } else {
+        setError(err instanceof Error ? err.message : "登録に失敗しました");
+      }
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (allowSelfRegister === null) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8">
+        <p className="text-sm text-black/60 dark:text-white/60">読み込み中...</p>
+      </div>
+    );
+  }
+
+  if (allowSelfRegister === false) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8">
+        <div className="w-full max-w-sm space-y-4 rounded-lg border border-black/10 p-6 text-center dark:border-white/15">
+          <h1 className="text-xl font-semibold">CTFbasis 新規登録</h1>
+          <p className="text-sm text-black/70 dark:text-white/70">
+            {SELF_REGISTER_DISABLED_MESSAGE}
+          </p>
+          <p className="text-sm">
+            <Link href="/login" className="text-blue-600 underline dark:text-blue-400">
+              ログインページへ戻る
+            </Link>
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (
