@@ -21,4 +21,7 @@ if [ -n "${INSTANCE_ID}" ] && [ -n "${INTERNAL_API_URL}" ]; then
     fi
 fi
 
+# sshd プロセスにトークンを残さない（/proc/1/environ 漏洩防止）
+unset INTERNAL_API_TOKEN
+
 exec /usr/sbin/sshd -D -e

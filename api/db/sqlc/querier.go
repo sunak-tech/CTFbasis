@@ -13,8 +13,10 @@ import (
 
 type Querier interface {
 	AllocateTCPPort(ctx context.Context, arg AllocateTCPPortParams) (TcpPortAllocation, error)
+	ConsumeSSHCredentialsAtomic(ctx context.Context, instanceID uuid.UUID) (ConsumeSSHCredentialsAtomicRow, error)
 	ConsumeSSHPlainPassword(ctx context.Context, instanceID uuid.UUID) (SshCredential, error)
 	CountActiveInstancesByUser(ctx context.Context, userID uuid.UUID) (int64, error)
+	CountAllActiveInstances(ctx context.Context) (int64, error)
 	CountChallengesByPublished(ctx context.Context) ([]CountChallengesByPublishedRow, error)
 	CountInstancesByChallengeType(ctx context.Context) ([]CountInstancesByChallengeTypeRow, error)
 	CountRunningInstances(ctx context.Context) (int64, error)
@@ -41,6 +43,7 @@ type Querier interface {
 	ListExpiredInstances(ctx context.Context) ([]Instance, error)
 	ListInstancesByChallenge(ctx context.Context, challengeID uuid.UUID) ([]Instance, error)
 	ListInstancesByUser(ctx context.Context, userID uuid.UUID) ([]Instance, error)
+	ListNonTerminatedInstances(ctx context.Context) ([]Instance, error)
 	ListPublishedChallenges(ctx context.Context) ([]Challenge, error)
 	ListUsers(ctx context.Context) ([]User, error)
 	PublishChallenge(ctx context.Context, id uuid.UUID) (Challenge, error)

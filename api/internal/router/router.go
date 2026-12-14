@@ -3,6 +3,7 @@ package router
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -56,14 +57,28 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 		AllowHeaders: []string{"*"},
 	}))
 
-	h := handler.New(d, cfg, cs,is)
+	// --- Redis レート制限ストア初期化 ---
+	var rlStore appmiddleware.RateLimitStore
+	if cfg.RedisURL != "" && (cfg.RateLimitAuthPerMin > 0 || cfg.RateLimitSpawnPerMin > 0) {
+		redisClient, rErr := appmiddleware.NewRedisClient(cfg.RedisURL, cfg.RedisPassword)
+		if rErr != nil {
+			slog.Warn("redis client init failed, rate limiting disabled", "err", rErr)
+		} else if redisClient != nil {
+			rlStore = appmiddleware.NewRedisRateLimitStore(redisClient)
+		}
+	}
+
+	h := handler.New(d, cfg, cs, is)
 
 	e.GET("/health", handler.Health)
 
 	api := e.Group("/api")
 
+	authRateLimit := appmiddleware.RateLimit(rlStore, "auth", cfg.RateLimitAuthPerMin, time.Minute, appmiddleware.KeyByClientIP)
+	spawnRateLimit := appmiddleware.RateLimit(rlStore, "spawn", cfg.RateLimitSpawnPerMin, time.Minute, appmiddleware.KeyByUserIDOrIP)
+
 	// 認証不要エンドポイント
-	authGroup := api.Group("/auth")
+	authGroup := api.Group("/auth", authRateLimit)
 	authGroup.POST("/login", h.Login)
 	authGroup.POST("/refresh", h.Refresh)
 	authGroup.POST("/register", h.Register)
@@ -83,7 +98,7 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 	challenges.POST("/:id/publish", h.PublishChallenge, requireAuthor)
 	challenges.POST("/:id/unpublish", h.UnpublishChallenge, requireAuthor)
 	challenges.POST("/:id/artifact", h.UploadChallengeArtifact, requireAuthor)
-	challenges.POST("/:id/instances", h.SpawnInstance)
+	challenges.POST("/:id/instances", h.SpawnInstance, spawnRateLimit)
 
 	// author
 	protected.GET("/author/challenges", h.ListAuthorChallenges, requireAuthor)

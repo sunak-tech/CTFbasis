@@ -1101,3 +1101,48 @@ func TestDriver_DestroyPerUserDeletesServiceBeforeNamespace(t *testing.T) {
 		t.Fatalf("second Destroy should ignore NotFound, got: %v", err)
 	}
 }
+
+func TestDriver_WebRequireNonRootToggle(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name           string
+		requireNonRoot bool
+		wantNonRoot    *bool
+	}{
+		{name: "default false leaves RunAsNonRoot nil", requireNonRoot: false, wantNonRoot: nil},
+		{name: "true enforces RunAsNonRoot=true", requireNonRoot: true, wantNonRoot: boolPtr(true)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, client, _ := newTestDriver(&config.Config{
+				BaseDomain:        "challs.example.com",
+				WebRequireNonRoot: tc.requireNonRoot,
+			})
+			_, err := driver.Spawn(ctx, runtime.SpawnRequest{
+				InstanceID:     "web-nonroot-test",
+				ChallengeID:    "web-nonroot-test",
+				ChallengeType:  runtime.TypeWebShared,
+				Image:          "reg:5000/challenges/web@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+				InternalPort:   8080,
+				ResourceCPU:    "500m",
+				ResourceMemory: "256Mi",
+			})
+			if err != nil {
+				t.Fatalf("Spawn failed: %v", err)
+			}
+			dep, err := client.AppsV1().Deployments(sharedNamespace).Get(ctx, challengeName("web-nonroot-test"), metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get deployment: %v", err)
+			}
+			got := dep.Spec.Template.Spec.Containers[0].SecurityContext.RunAsNonRoot
+			if tc.wantNonRoot == nil && got != nil {
+				t.Fatalf("expected RunAsNonRoot nil, got %v", *got)
+			}
+			if tc.wantNonRoot != nil && (got == nil || *got != *tc.wantNonRoot) {
+				t.Fatalf("expected RunAsNonRoot=%v, got %v", *tc.wantNonRoot, got)
+			}
+		})
+	}
+}

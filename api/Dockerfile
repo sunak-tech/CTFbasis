@@ -9,5 +9,6 @@ FROM scratch
 COPY --from=builder /ctfbasis /ctfbasis
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --chmod=1777 --from=builder /tmp /tmp
+USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/ctfbasis"]

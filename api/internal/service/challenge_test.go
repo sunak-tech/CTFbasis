@@ -103,3 +103,31 @@ func TestReconcilePublishedWebShared(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateChallengeResources(t *testing.T) {
+	validCPUs := []string{"100m", "0.5", "1", "4"}
+	for _, v := range validCPUs {
+		if err := validateChallengeResourceCPU(v); err != nil {
+			t.Errorf("expected CPU %q to be valid, got %v", v, err)
+		}
+	}
+	invalidCPUs := []string{"invalid", "0", "-100m", "5"}
+	for _, v := range invalidCPUs {
+		if err := validateChallengeResourceCPU(v); err == nil {
+			t.Errorf("expected CPU %q to be invalid", v)
+		}
+	}
+
+	validMems := []string{"64Mi", "256Mi", "1Gi", "4Gi"}
+	for _, v := range validMems {
+		if err := validateChallengeResourceMemory(v); err != nil {
+			t.Errorf("expected Memory %q to be valid, got %v", v, err)
+		}
+	}
+	invalidMems := []string{"not-a-mem", "0", "-128Mi", "8Gi"}
+	for _, v := range invalidMems {
+		if err := validateChallengeResourceMemory(v); err == nil {
+			t.Errorf("expected Memory %q to be invalid", v)
+		}
+	}
+}

@@ -26,8 +26,10 @@ type Config struct {
 	PostgresDB       string
 	PostgresUser     string
 	PostgresPassword string
+	PostgresSSLMode  string
 
-	RedisURL string
+	RedisURL      string
+	RedisPassword string
 
 	JWTSecret        string
 	JWTAlgorithm     string
@@ -43,12 +45,16 @@ type Config struct {
 	InCluster           bool
 	DefaultRuntimeClass string
 	ChallengeNodePool   string
+	WebRequireNonRoot   bool
 
 	AllowSelfRegister bool
 	MaxArtifactMB     int
 
 	DefaultTTLSeconds      int
 	MaxInstancesPerUser    int
+	MaxTotalInstances      int
+	RateLimitAuthPerMin    int
+	RateLimitSpawnPerMin   int
 	TCPPortRangeStart      int
 	TCPPortRangeEnd        int
 	SSHPortRangeStart      int
@@ -85,14 +91,16 @@ func Load() (*Config, error) {
 		PostgresDB:       getEnv("POSTGRES_DB", "ctfbasis"),
 		PostgresUser:     getEnv("POSTGRES_USER", "ctfbasis"),
 		PostgresPassword: getEnv("POSTGRES_PASSWORD", "ctfbasis"),
+		PostgresSSLMode:  getEnv("POSTGRES_SSLMODE", "disable"),
 
-		RedisURL: getEnv("REDIS_URL", "redis://localhost:6379"),
+		RedisURL:      getEnv("REDIS_URL", "redis://localhost:6379"),
+		RedisPassword: getEnv("REDIS_PASSWORD", ""),
 
 		JWTSecret:        getEnv("JWT_SECRET", "changeme"),
 		JWTAlgorithm:     getEnv("JWT_ALGORITHM", "HS256"),
 		JWTExpireMinutes: getEnvInt("JWT_EXPIRE_MINUTES", 1440),
 
-		RegistryURL:          getEnv("REGISTRY_URL", "registry.ctf-system.svc.cluster.local:5000"),
+		RegistryURL:          getEnv("REGISTRY_URL", "zot.ctf-system.svc.cluster.local:5000"),
 		RegistryCACertFile:   getEnv("REGISTRY_CA_CERT_FILE", ""),
 		RegistryPushUsername: getEnv("REGISTRY_PUSH_USERNAME", ""),
 		RegistryPushPassword: getEnv("REGISTRY_PUSH_PASSWORD", ""),
@@ -102,12 +110,16 @@ func Load() (*Config, error) {
 		InCluster:           getEnvBool("IN_CLUSTER", false),
 		DefaultRuntimeClass: getEnv("DEFAULT_RUNTIME_CLASS", "gvisor"),
 		ChallengeNodePool:   getEnv("CHALLENGE_NODE_POOL", ""),
+		WebRequireNonRoot:   getEnvBool("WEB_REQUIRE_NON_ROOT", false),
 
 		AllowSelfRegister: getEnvBool("ALLOW_SELF_REGISTER", true),
 		MaxArtifactMB:     getEnvInt("MAX_ARTIFACT_MB", 512),
 
 		DefaultTTLSeconds:      getEnvInt("DEFAULT_TTL_SECONDS", 1800),
 		MaxInstancesPerUser:    getEnvInt("MAX_INSTANCES_PER_USER", 3),
+		MaxTotalInstances:      getEnvInt("MAX_TOTAL_INSTANCES", 100),
+		RateLimitAuthPerMin:    getEnvInt("RATE_LIMIT_AUTH_PER_MIN", 20),
+		RateLimitSpawnPerMin:   getEnvInt("RATE_LIMIT_SPAWN_PER_MIN", 10),
 		TCPPortRangeStart:      getEnvInt("TCP_PORT_RANGE_START", 30000),
 		TCPPortRangeEnd:        getEnvInt("TCP_PORT_RANGE_END", 31000),
 		SSHPortRangeStart:      getEnvInt("SSH_PORT_RANGE_START", 32000),
@@ -137,6 +149,10 @@ func Load() (*Config, error) {
 		cfg.NodePortExternalTrafficPolicy = "Cluster"
 	default:
 		return nil, fmt.Errorf("NODEPORT_EXTERNAL_TRAFFIC_POLICY must be Local or Cluster, got %q", cfg.NodePortExternalTrafficPolicy)
+	}
+
+	if cfg.CleanupIntervalSeconds <= 0 {
+		return nil, fmt.Errorf("CLEANUP_INTERVAL_SECONDS must be positive, got %d", cfg.CleanupIntervalSeconds)
 	}
 
 	if !cfg.Debug {

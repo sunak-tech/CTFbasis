@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,9 @@ import (
 const (
 	pgUniqueViolation     = "23505"
 	pgForeignKeyViolation = "23503"
+	// spawnQuotaAdvisoryLockKey はクォータ確認〜インスタンス作成を直列化する
+	// PostgreSQL トランザクション単位のアドバイザリロックキー。
+	spawnQuotaAdvisoryLockKey int64 = 0x4354466261736973 // "CTFbasis"
 )
 
 // allocateTCPPortMaxAttempts はポート割当の競合リトライ回数の上限。
@@ -32,6 +36,9 @@ var (
 	ErrInstanceNotFound          = errors.New("instance not found")
 	ErrChallengeTypeNotSpawnable = errors.New("this challenge type does not support per-user instance spawning")
 	ErrMaxInstancesExceeded      = errors.New("maximum number of active instances per user reached")
+	ErrClusterCapacityReached    = errors.New("cluster instance capacity reached")
+	ErrInvalidInstanceState      = errors.New("instance is in an invalid state for this operation")
+	ErrInvalidInput              = errors.New("invalid input")
 )
 
 // InstanceView は GetInstance のレスポンス。ssh/boot2root チャレンジでは
@@ -57,12 +64,15 @@ func NewInstanceService(database *db.DB, driver runtime.RuntimeDriver, cfg *conf
 func (s *InstanceService) getOwnedInstance(ctx context.Context, instanceID, userID string) (sqlc.Instance, uuid.UUID, error) {
 	instanceUUID, err := uuid.Parse(instanceID)
 	if err != nil {
-		return sqlc.Instance{}, uuid.Nil, fmt.Errorf("parse instance id: %w", err)
+		return sqlc.Instance{}, uuid.Nil, fmt.Errorf("%w: invalid instance id", ErrInvalidInput)
 	}
 
 	instance, err := s.db.Queries.GetInstance(ctx, instanceUUID)
 	if err != nil {
-		return sqlc.Instance{}, uuid.Nil, fmt.Errorf("instance not found: %w", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			return sqlc.Instance{}, uuid.Nil, ErrInstanceNotFound
+		}
+		return sqlc.Instance{}, uuid.Nil, fmt.Errorf("get instance: %w", err)
 	}
 	if instance.UserID.String() != userID {
 		return sqlc.Instance{}, uuid.Nil, ErrInstanceForbidden
@@ -76,11 +86,11 @@ func (s *InstanceService) getOwnedInstance(ctx context.Context, instanceID, user
 func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID string) (sqlc.Instance, error) {
 	challengeUUID, err := uuid.Parse(challengeID)
 	if err != nil {
-		return sqlc.Instance{}, fmt.Errorf("parse challenge id: %w", err)
+		return sqlc.Instance{}, fmt.Errorf("%w: invalid challenge id", ErrInvalidInput)
 	}
 	userUUID, err := uuid.Parse(userID)
 	if err != nil {
-		return sqlc.Instance{}, fmt.Errorf("parse user id: %w", err)
+		return sqlc.Instance{}, fmt.Errorf("%w: invalid user id", ErrInvalidInput)
 	}
 
 	existing, err := s.db.Queries.GetActiveInstanceByUserAndChallenge(ctx, sqlc.GetActiveInstanceByUserAndChallengeParams{
@@ -100,7 +110,10 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 
 	challenge, err := s.db.Queries.GetChallenge(ctx, challengeUUID)
 	if err != nil {
-		return sqlc.Instance{}, fmt.Errorf("challenge not found: %w", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			return sqlc.Instance{}, ErrChallengeNotFound
+		}
+		return sqlc.Instance{}, fmt.Errorf("get challenge: %w", err)
 	}
 	if !challenge.Published || !challenge.Image.Valid || !challenge.InternalPort.Valid {
 		return sqlc.Instance{}, ErrChallengeNotReady
@@ -114,26 +127,17 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 		return sqlc.Instance{}, ErrChallengeTypeNotSpawnable
 	}
 
-	activeCount, err := s.db.Queries.CountActiveInstancesByUser(ctx, userUUID)
-	if err != nil {
-		return sqlc.Instance{}, fmt.Errorf("count active instances: %w", err)
-	}
-	if int(activeCount) >= s.cfg.MaxInstancesPerUser {
-		return sqlc.Instance{}, fmt.Errorf("%w (limit: %d)", ErrMaxInstancesExceeded, s.cfg.MaxInstancesPerUser)
-	}
-
 	ttlSeconds := int(challenge.TtlSeconds)
 	if ttlSeconds <= 0 {
 		ttlSeconds = s.cfg.DefaultTTLSeconds
 	}
 
-	instance, err := s.db.Queries.CreateInstance(ctx, sqlc.CreateInstanceParams{
-		ChallengeID: challengeUUID,
-		UserID:      userUUID,
-		Column3:     sql.NullString{String: fmt.Sprintf("%d", ttlSeconds), Valid: true},
-	})
+	instance, reused, err := s.reserveInstanceSlot(ctx, challengeUUID, userUUID, ttlSeconds)
 	if err != nil {
-		return sqlc.Instance{}, fmt.Errorf("create instance record: %w", err)
+		return sqlc.Instance{}, err
+	}
+	if reused {
+		return instance, nil
 	}
 
 	var nodePort int
@@ -196,10 +200,113 @@ func (s *InstanceService) SpawnInstance(ctx context.Context, challengeID, userID
 		ConnPort: sql.NullInt32{Int32: int32(conn.Port), Valid: conn.Port != 0},
 	})
 	if err != nil {
+		// K8s 上にはすでにインスタンスが作られているため、DB 更新失敗時は
+		// リーク防止のため K8s リソース・ポート・DB フェーズをロールバックする。
+		rollbackCtx := context.WithoutCancel(ctx)
+		if destroyErr := s.driver.Destroy(rollbackCtx, runtime.InstanceRef{
+			InstanceID:    instance.ID.String(),
+			ChallengeID:   challengeUUID.String(),
+			UserID:        userUUID.String(),
+			ChallengeType: challengeType,
+		}); destroyErr != nil {
+			slog.Warn("SpawnInstance: rollback driver.Destroy failed", "instance_id", instance.ID, "err", destroyErr)
+		}
+		if portAllocated {
+			_ = s.db.Queries.ReleasePort(rollbackCtx, instance.ID)
+		}
+		_, _ = s.db.Queries.UpdateInstancePhase(rollbackCtx, sqlc.UpdateInstancePhaseParams{
+			ID:    instance.ID,
+			Phase: "terminated",
+		})
 		return sqlc.Instance{}, fmt.Errorf("update instance connection: %w", err)
 	}
 
 	return updated, nil
+}
+
+// reserveInstanceSlot はトランザクション＋PostgreSQL アドバイザリロックで
+// 既存チェック・ユーザー上限・クラスタ総数上限・レコード作成を直列化する。
+func (s *InstanceService) reserveInstanceSlot(ctx context.Context, challengeUUID, userUUID uuid.UUID, ttlSeconds int) (sqlc.Instance, bool, error) {
+	if s.db.SqlDB == nil {
+		// テスト等で SqlDB が未設定の場合のフォールバック
+		return s.reserveInstanceSlotWithQueries(ctx, s.db.Queries, challengeUUID, userUUID, ttlSeconds)
+	}
+
+	tx, err := s.db.SqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return sqlc.Instance{}, false, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", spawnQuotaAdvisoryLockKey); err != nil {
+		return sqlc.Instance{}, false, fmt.Errorf("acquire spawn lock: %w", err)
+	}
+
+	qtx := s.db.Queries.WithTx(tx)
+	inst, reused, err := s.reserveInstanceSlotWithQueries(ctx, qtx, challengeUUID, userUUID, ttlSeconds)
+	if err != nil {
+		return sqlc.Instance{}, false, err
+	}
+	if reused {
+		return inst, true, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return sqlc.Instance{}, false, fmt.Errorf("commit spawn slot: %w", err)
+	}
+	return inst, false, nil
+}
+
+func (s *InstanceService) reserveInstanceSlotWithQueries(ctx context.Context, q *sqlc.Queries, challengeUUID, userUUID uuid.UUID, ttlSeconds int) (sqlc.Instance, bool, error) {
+	existing, err := q.GetActiveInstanceByUserAndChallenge(ctx, sqlc.GetActiveInstanceByUserAndChallengeParams{
+		UserID:      userUUID,
+		ChallengeID: challengeUUID,
+	})
+	if err == nil {
+		return existing, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return sqlc.Instance{}, false, fmt.Errorf("check active instance: %w", err)
+	}
+
+	activeCount, err := q.CountActiveInstancesByUser(ctx, userUUID)
+	if err != nil {
+		return sqlc.Instance{}, false, fmt.Errorf("count active instances: %w", err)
+	}
+	if int(activeCount) >= s.cfg.MaxInstancesPerUser {
+		return sqlc.Instance{}, false, fmt.Errorf("%w (limit: %d)", ErrMaxInstancesExceeded, s.cfg.MaxInstancesPerUser)
+	}
+
+	if s.cfg.MaxTotalInstances > 0 {
+		totalActive, err := q.CountAllActiveInstances(ctx)
+		if err != nil {
+			return sqlc.Instance{}, false, fmt.Errorf("count all active instances: %w", err)
+		}
+		if int(totalActive) >= s.cfg.MaxTotalInstances {
+			return sqlc.Instance{}, false, fmt.Errorf("%w (limit: %d)", ErrClusterCapacityReached, s.cfg.MaxTotalInstances)
+		}
+	}
+
+	instance, err := q.CreateInstance(ctx, sqlc.CreateInstanceParams{
+		ChallengeID: challengeUUID,
+		UserID:      userUUID,
+		Column3:     sql.NullString{String: fmt.Sprintf("%d", ttlSeconds), Valid: true},
+	})
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolation {
+			existing, getErr := s.db.Queries.GetActiveInstanceByUserAndChallenge(ctx, sqlc.GetActiveInstanceByUserAndChallengeParams{
+				UserID:      userUUID,
+				ChallengeID: challengeUUID,
+			})
+			if getErr == nil {
+				return existing, true, nil
+			}
+		}
+		return sqlc.Instance{}, false, fmt.Errorf("create instance record: %w", err)
+	}
+	return instance, false, nil
 }
 
 // GetInstance はインスタンス情報を返す。ssh/boot2root チャレンジでは、
@@ -222,20 +329,17 @@ func (s *InstanceService) GetInstance(ctx context.Context, instanceID, userID st
 		return view, nil
 	}
 
-	creds, err := s.db.Queries.GetSSHCredentials(ctx, instance.ID)
+	creds, err := s.db.Queries.ConsumeSSHCredentialsAtomic(ctx, instance.ID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return view, nil // entrypoint がまだ資格情報を登録していない
 		}
-		return InstanceView{}, fmt.Errorf("get ssh credentials: %w", err)
+		return InstanceView{}, fmt.Errorf("consume ssh credentials: %w", err)
 	}
 
 	if creds.PlainPassword.Valid {
 		view.SSHUsername = creds.Username
 		view.SSHPassword = creds.PlainPassword.String
-		if _, err := s.db.Queries.ConsumeSSHPlainPassword(ctx, instance.ID); err != nil {
-			return InstanceView{}, fmt.Errorf("consume ssh plain password: %w", err)
-		}
 	}
 
 	return view, nil
@@ -245,6 +349,9 @@ func (s *InstanceService) DestroyInstance(ctx context.Context, instanceID, userI
 	instance, _, err := s.getOwnedInstance(ctx, instanceID, userID)
 	if err != nil {
 		return err
+	}
+	if instance.Phase == "terminated" {
+		return nil // 既に破棄済みなら冪等に no-op
 	}
 	return s.destroyInstance(ctx, instance)
 }
@@ -325,16 +432,14 @@ func (s *InstanceService) CleanupOrphanNamespaces(ctx context.Context, gracePeri
 		return 0, nil
 	}
 
-	instances, err := s.db.Queries.ListAllInstances(ctx)
+	instances, err := s.db.Queries.ListNonTerminatedInstances(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("list all instances: %w", err)
+		return 0, fmt.Errorf("list non-terminated instances: %w", err)
 	}
 
 	activeIDs := make(map[string]struct{}, len(instances))
 	for _, inst := range instances {
-		if inst.Phase != "terminated" {
-			activeIDs[inst.ID.String()] = struct{}{}
-		}
+		activeIDs[inst.ID.String()] = struct{}{}
 	}
 
 	return cleaner.CleanupOrphanNamespaces(ctx, activeIDs, gracePeriod)
@@ -345,13 +450,19 @@ func (s *InstanceService) RestartInstance(ctx context.Context, instanceID, userI
 	if err != nil {
 		return err
 	}
+	if instance.Phase == "terminating" || instance.Phase == "terminated" {
+		return fmt.Errorf("%w: cannot restart instance in phase %q", ErrInvalidInstanceState, instance.Phase)
+	}
 	if s.driver == nil {
 		return ErrRuntimeUnavailable
 	}
 
 	challenge, err := s.db.Queries.GetChallenge(ctx, instance.ChallengeID)
 	if err != nil {
-		return fmt.Errorf("challenge not found: %w", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrChallengeNotFound
+		}
+		return fmt.Errorf("get challenge: %w", err)
 	}
 
 	return s.driver.Restart(ctx, runtime.InstanceRef{
@@ -427,7 +538,7 @@ func (s *InstanceService) allocatePort(ctx context.Context, instanceID uuid.UUID
 func (s *InstanceService) RegisterSSHCredentials(ctx context.Context, instanceID, username, password string) error {
 	instanceUUID, err := uuid.Parse(instanceID)
 	if err != nil {
-		return fmt.Errorf("parse instance id: %w", err)
+		return fmt.Errorf("%w: invalid instance id", ErrInvalidInput)
 	}
 
 	hashed, err := auth.HashPassword(password)

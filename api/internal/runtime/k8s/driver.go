@@ -52,6 +52,7 @@ type Driver struct {
 	connectHost           string
 	defaultRuntimeClass   string
 	challengeNodePool     string
+	webRequireNonRoot     bool
 	ingressEntryPoint     string
 	ingressTLSEnabled     bool
 	ingressURLScheme      string
@@ -104,6 +105,7 @@ func NewWithClients(client kubernetes.Interface, dynamicClient dynamic.Interface
 		d.connectHost = cfg.ConnectHost
 		d.defaultRuntimeClass = cfg.DefaultRuntimeClass
 		d.challengeNodePool = cfg.ChallengeNodePool
+		d.webRequireNonRoot = cfg.WebRequireNonRoot
 		if ep := strings.TrimSpace(cfg.IngressEntryPoint); ep != "" {
 			d.ingressEntryPoint = ep
 		}
@@ -564,7 +566,7 @@ func (d *Driver) reconcileDeployment(ctx context.Context, namespace, name string
 		return fmt.Errorf("parse memory quantity: %w", err)
 	}
 
-	containerSecCtx, volumes, volumeMounts := containerHardeningForType(req.ChallengeType)
+	containerSecCtx, volumes, volumeMounts := containerHardeningForType(req.ChallengeType, d.webRequireNonRoot)
 
 	podSpec := corev1.PodSpec{
 		AutomountServiceAccountToken: boolPtr(false),
@@ -633,7 +635,7 @@ func (d *Driver) reconcileDeployment(ctx context.Context, namespace, name string
 	return d.applyDeployment(ctx, namespace, deployment)
 }
 
-func containerHardeningForType(challengeType runtime.ChallengeType) (*corev1.SecurityContext, []corev1.Volume, []corev1.VolumeMount) {
+func containerHardeningForType(challengeType runtime.ChallengeType, webRequireNonRoot bool) (*corev1.SecurityContext, []corev1.Volume, []corev1.VolumeMount) {
 	switch challengeType {
 	case runtime.TypePwn:
 		tmpSizeLimit := resource.MustParse("64Mi")
@@ -669,6 +671,9 @@ func containerHardeningForType(challengeType runtime.ChallengeType) (*corev1.Sec
 				Drop: []corev1.Capability{"ALL"},
 				Add:  []corev1.Capability{"NET_BIND_SERVICE"},
 			},
+		}
+		if webRequireNonRoot {
+			secCtx.RunAsNonRoot = boolPtr(true)
 		}
 		return secCtx, nil, nil
 
