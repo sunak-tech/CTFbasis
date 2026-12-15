@@ -147,7 +147,7 @@ kubelet-arg:
 | Web 問題 | `*.challs-xxx.com` (`web-<id>`, `inst-<id>`) | Tunnel `ctfbasis-k3s` → 同上（Cloudflare Edge TLS 終端 → Traefik `web` `:80`） |
 | Pwn / SSH | `play.challs-xxx.com`（DNS Only） | ルーター PF `TCP 30000-31000, 32000-32767` → `10.10.20.31`（`externalTrafficPolicy: Local`） |
 
-- **Cloudflare Tunnel（2 本構成）**: `ctfbasis-k3s` は Public Hostname 3 件（`portal.*`, `admin.*`, `*.challs-xxx.com`）すべてを `http://traefik.kube-system.svc.cluster.local:80` へ転送（`/api/*` も Traefik `IngressRoute` が振り分け）。`ctfd-vm` は `ctf.example.org` のみを転送。
+- **Cloudflare Tunnel（2 本構成）**: `ctfbasis-k3s` は Public Hostname 3 件（`portal.*`, `admin.*`, `*.challs-xxx.com`）すべてを `http://traefik.kube-system.svc.cluster.local:80` へ転送（`/api/*` も Traefik `IngressRoute` が振り分け）。`ctfd-vm` は `ctf.example.org` のみを転送（画面操作の詳細は [cloudflare-tunnel-guide.md](cloudflare-tunnel-guide.md)）。
 - **Cloudflare Access（2FA）**: Zero Trust → Access → Applications → **Self-hosted** で `admin.example.org`（**Path は空**＝ホスト全体保護）を登録し、Allow ポリシーに運営・作問者メール（One-time PIN 等）を指定。
 - **100 MB アップロード上限**: Cloudflare 無料枠は 1 リクエスト 100 MB 超で `413` となるため、100 MB 超の `.tar` アップロード時は管理端末から `kubectl -n ctf-system port-forward svc/challenge-api 8080:8080` 経由で直接 API へ送信する（本番は `ADMIN_HOST` 検証があるため `-H "Host: admin.example.org"` を付与）。
 - **Challenge Worker 2 台以上**: ルーター直転送のままでは `Local` で別ノード着信パケットが破棄されるため、L4 LB を挟むか `NODEPORT_EXTERNAL_TRAFFIC_POLICY=Cluster` を使用する。
