@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { getRole, isAuthenticated, logout, refreshTokens } from "@/lib/auth";
+import { fetchAuthConfig, getRole, isAuthenticated, logout, refreshTokens } from "@/lib/auth";
 
 // アクセストークンは localStorage にあるためサーバー側(middleware.ts)からは
 // 参照できない。そのためログインガードはこの Client Component で行う。
@@ -11,11 +11,14 @@ export default function ProtectedLayout({ children }: { children: React.ReactNod
   const router = useRouter();
   const [ready, setReady] = useState(false);
   const [role, setRole] = useState<string | null>(null);
+  const [isAdminHost, setIsAdminHost] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
 
     async function checkAuth() {
+      const authConfigPromise = fetchAuthConfig().catch(() => null);
+
       if (!isAuthenticated()) {
         const refreshed = await refreshTokens();
         if (cancelled) return;
@@ -24,8 +27,10 @@ export default function ProtectedLayout({ children }: { children: React.ReactNod
           return;
         }
       }
+      const cfg = await authConfigPromise;
       if (cancelled) return;
       setRole(getRole());
+      setIsAdminHost(cfg?.is_admin_host ?? false);
       setReady(true);
     }
 
@@ -37,8 +42,8 @@ export default function ProtectedLayout({ children }: { children: React.ReactNod
 
   if (!ready) return null;
 
-  const isAuthorOrAdmin = role === "author" || role === "admin";
-  const isAdmin = role === "admin";
+  const isAuthorOrAdmin = isAdminHost && (role === "author" || role === "admin");
+  const isAdmin = isAdminHost && role === "admin";
 
   return (
     <div className="flex flex-1 flex-col">

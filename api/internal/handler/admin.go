@@ -3,12 +3,16 @@ package handler
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/labstack/echo/v4"
 	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
+	"github.com/sunak-tech/CTFbasis/api/internal/auth"
 )
 
 // ListAdminInstances は全ユーザー分の instances を無条件・無フィルタで返す
@@ -56,6 +60,66 @@ func (h *Handler) ListAdminUsers(c echo.Context) error {
 		})
 	}
 	return c.JSON(http.StatusOK, views)
+}
+
+type createAdminUserRequest struct {
+	Username string `json:"username" validate:"required"`
+	Password string `json:"password" validate:"required"`
+	Role     string `json:"role" validate:"required"`
+}
+
+// CreateAdminUser godoc
+// POST /api/admin/users (admin ロールのみ)
+// 運営・作問者等のユーザーを直接作成する。hashed_password は絶対に返さない。
+func (h *Handler) CreateAdminUser(c echo.Context) error {
+	var req createAdminUserRequest
+	if err := c.Bind(&req); err != nil {
+		return echo.ErrBadRequest
+	}
+
+	username := strings.TrimSpace(req.Username)
+	if username == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "username is required")
+	}
+
+	switch req.Role {
+	case "player", "author", "admin":
+	default:
+		return echo.NewHTTPError(http.StatusBadRequest, "role must be one of player, author, admin")
+	}
+
+	minPasswordLen := 12
+	if h.Cfg != nil && h.Cfg.Debug {
+		minPasswordLen = 8
+	}
+	if len(req.Password) < minPasswordLen {
+		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("password must be at least %d characters", minPasswordLen))
+	}
+
+	hashed, err := auth.HashPassword(req.Password)
+	if err != nil {
+		return echo.ErrInternalServerError
+	}
+
+	user, err := h.DB.Queries.CreateUser(c.Request().Context(), sqlc.CreateUserParams{
+		Username:       username,
+		HashedPassword: hashed,
+		Role:           req.Role,
+	})
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolationCode {
+			return echo.NewHTTPError(http.StatusConflict, "username already exists")
+		}
+		return respondServiceError("CreateAdminUser", err)
+	}
+
+	return c.JSON(http.StatusCreated, adminUserView{
+		ID:        user.ID,
+		Username:  user.Username,
+		Role:      user.Role,
+		CreatedAt: user.CreatedAt,
+	})
 }
 
 type updateUserRoleRequest struct {

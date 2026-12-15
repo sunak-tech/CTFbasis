@@ -24,14 +24,21 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
-  name: ctfbasis-api-prod
+  name: ctfbasis-admin-prod
   namespace: ctf-system
 spec:
   entryPoints:
     - web
   routes:
-    - match: Host(`api.example.org`)
+    - match: Host(`admin.example.org`) && PathPrefix(`/api`)
       kind: Rule
+      priority: 20
       services:
         - name: challenge-api
           port: 8080
+    - match: Host(`admin.example.org`)
+      kind: Rule
+      priority: 10
+      services:
+        - name: web
+          port: 3000

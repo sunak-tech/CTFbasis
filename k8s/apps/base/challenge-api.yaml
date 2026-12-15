@@ -13,6 +13,7 @@ data:
   REDIS_URL: "redis://redis.ctf-system.svc.cluster.local:6379"
   BASE_DOMAIN: "challs.example.com"
   CONNECT_HOST: "play.challs.example.com"
+  ADMIN_HOST: ""
   ALLOWED_ORIGINS: "https://portal.example.org"
   REGISTRY_URL: "zot.ctf-system.svc.cluster.local:5000"
   REGISTRY_INSECURE: "false"
@@ -120,6 +121,18 @@ spec:
                 secretKeyRef:
                   name: ctfbasis-secrets
                   key: REDIS_PASSWORD
+                  optional: true
+            - name: BOOTSTRAP_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: BOOTSTRAP_ADMIN_USERNAME
+                  optional: true
+            - name: BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ctfbasis-secrets
+                  key: BOOTSTRAP_ADMIN_PASSWORD
                   optional: true
           securityContext:
             allowPrivilegeEscalation: false

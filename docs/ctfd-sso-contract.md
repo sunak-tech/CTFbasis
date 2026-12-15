@@ -43,9 +43,10 @@ SET sso:nonce:<nonce> 1 NX EX <2 * CTFD_SSO_MAX_SKEW_SECONDS + 60>
 - **Request**: `{"ctfd_user_id": 123, "username": "player1", "timestamp": 1730000000, "nonce": "...", "signature": "..."}`
 - **Response (`200 OK`)**: `{"access_token": "<JWT>"}`（`refresh_token` は JSON 非出力）＋ `Set-Cookie`:
   - `ctfbasis_refresh_token=<JWT>; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=604800`（`COOKIE_SECURE=true` 時は `Secure` 付与）
-- **Errors**: `400`（形式不正・`nonce < 16`）/ `401`（期限切れ・署名不一致・`nonce` 再利用）/ `503`（`CTFD_SSO_SECRET` 未設定・Redis 障害）
+- **Errors**: `400`（形式不正・`nonce < 16`）/ `401`（期限切れ・署名不一致・`nonce` 再利用）/ `403`（`admin`・`author` アカウントの SSO 拒否）/ `404`（`ADMIN_HOST` からの呼び出し拒否）/ `503`（`CTFD_SSO_SECRET` 未設定・Redis 障害）
 
 ## 5. ユーザー管理・運用要件
 
-- 初回アクセス時に `role=player`・ランダムパスワード（SSO 専用）で自動作成。ローカル名衝突時は `<username>_ctfd<id>` で 1 回リトライ。`author`/`admin` 昇格は `/admin` から実施。
+- 初回アクセス時に `role=player`・ランダムパスワード（SSO 専用）で自動作成。ローカル名衝突時は `<username>_ctfd<id>` で 1 回リトライ。
+- `admin` / `author` アカウントは `POST /api/auth/sso/ctfd` で常に `403 Forbidden` となり、`admin.*`（Cloudflare Access 2FA 保護）からパスワードログインする。また `ADMIN_HOST` 上からの `SSOCTFd` 呼び出しも `404 Not Found` で拒否される（運営アカウント作成は `/admin` または `BOOTSTRAP_ADMIN_*`）。
 - 本番は **HTTPS（`COOKIE_SECURE=true`）**・**NTP 同期**・**Redis 稼働**・**`ALLOWED_ORIGINS` 明示** が必須。

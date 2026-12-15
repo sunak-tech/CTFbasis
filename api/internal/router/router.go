@@ -89,47 +89,50 @@ func New(cfg *config.Config, d *db.DB) (*echo.Echo, *service.InstanceService) {
 
 	authRateLimit := appmiddleware.RateLimit(rlStore, "auth", cfg.RateLimitAuthPerMin, time.Minute, appmiddleware.KeyByClientIP)
 	spawnRateLimit := appmiddleware.RateLimit(rlStore, "spawn", cfg.RateLimitSpawnPerMin, time.Minute, appmiddleware.KeyByUserIDOrIP)
+	requireAdminHost := appmiddleware.RequireAdminHost(cfg.AdminHost)
+	jwtAuth := appmiddleware.JWT(cfg.JWTSecret, cfg.JWTAlgorithm)
+	requireAuthor := appmiddleware.RequireRoles("author", "admin")
+	requireAdmin := appmiddleware.RequireRole("admin")
 
 	// 認証不要エンドポイント
 	api.GET("/auth/config", h.AuthConfig)
+	// POST /api/auth/login は ADMIN_HOST 限定（非 ADMIN_HOST は 404 で存在を露出しない）
+	api.POST("/auth/login", h.Login, requireAdminHost, authRateLimit)
 	authGroup := api.Group("/auth", authRateLimit)
-	authGroup.POST("/login", h.Login)
 	authGroup.POST("/refresh", h.Refresh)
 	authGroup.POST("/register", h.Register)
 	authGroup.POST("/logout", h.Logout)
 	authGroup.POST("/sso/ctfd", h.SSOCTFd)
 
-	// JWT 保護エンドポイント
-	protected := api.Group("", appmiddleware.JWT(cfg.JWTSecret, cfg.JWTAlgorithm))
-
 	// challenges
-	challenges := protected.Group("/challenges")
-	requireAuthor := appmiddleware.RequireRoles("author", "admin")
-	challenges.GET("", h.ListChallenges)
-	challenges.POST("", h.CreateChallenge, requireAuthor)
-	challenges.GET("/:id", h.GetChallenge)
-	challenges.PATCH("/:id", h.UpdateChallenge, requireAuthor)
-	challenges.DELETE("/:id", h.DeleteChallenge, requireAuthor)
-	challenges.POST("/:id/publish", h.PublishChallenge, requireAuthor)
-	challenges.POST("/:id/unpublish", h.UnpublishChallenge, requireAuthor)
-	challenges.POST("/:id/artifact", h.UploadChallengeArtifact, requireAuthor)
-	challenges.POST("/:id/instances", h.SpawnInstance, spawnRateLimit)
+	// 読み取り・起動は portal.* / admin.* 両方で許可。
+	// 作問・公開・削除ルートは ADMIN_HOST 限定（requireAdminHost を JWT より先に評価する）。
+	challenges := api.Group("/challenges")
+	challenges.GET("", h.ListChallenges, jwtAuth)
+	challenges.POST("", h.CreateChallenge, requireAdminHost, jwtAuth, requireAuthor)
+	challenges.GET("/:id", h.GetChallenge, jwtAuth)
+	challenges.PATCH("/:id", h.UpdateChallenge, requireAdminHost, jwtAuth, requireAuthor)
+	challenges.DELETE("/:id", h.DeleteChallenge, requireAdminHost, jwtAuth, requireAuthor)
+	challenges.POST("/:id/publish", h.PublishChallenge, requireAdminHost, jwtAuth, requireAuthor)
+	challenges.POST("/:id/unpublish", h.UnpublishChallenge, requireAdminHost, jwtAuth, requireAuthor)
+	challenges.POST("/:id/artifact", h.UploadChallengeArtifact, requireAdminHost, jwtAuth, requireAuthor)
+	challenges.POST("/:id/instances", h.SpawnInstance, jwtAuth, spawnRateLimit)
 
-	// author
-	protected.GET("/author/challenges", h.ListAuthorChallenges, requireAuthor)
+	// author (ADMIN_HOST 限定)
+	api.GET("/author/challenges", h.ListAuthorChallenges, requireAdminHost, jwtAuth, requireAuthor)
 
-	// instances
-	// TODO: GetInstance / RestartInstance / DestroyInstance を実装する
-	instances := protected.Group("/instances")
+	// instances (portal.* / admin.* 両方で許可)
+	instances := api.Group("/instances", jwtAuth)
 	instances.GET("/:id", h.GetInstance)
 	instances.POST("/:id/restart", h.RestartInstance)
 	instances.DELETE("/:id", h.DestroyInstance)
 
-	// admin
-	admin := protected.Group("/admin", appmiddleware.RequireRole("admin"))
+	// admin (ADMIN_HOST 限定)
+	admin := api.Group("/admin", requireAdminHost, jwtAuth, requireAdmin)
 	admin.GET("/instances", h.ListAdminInstances)
 	admin.DELETE("/instances/:id", h.DeleteAdminInstance)
 	admin.GET("/users", h.ListAdminUsers)
+	admin.POST("/users", h.CreateAdminUser)
 	admin.POST("/cleanup", h.CleanupAdminInstances)
 	admin.GET("/stats", h.AdminStats)
 	admin.PATCH("/users/:id/role", h.UpdateUserRoleAdmin)

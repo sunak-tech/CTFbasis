@@ -14,6 +14,9 @@ func clearTestEnv(t *testing.T) {
 		"INGRESS_PUBLIC_PORT",
 		"NODEPORT_EXTERNAL_TRAFFIC_POLICY",
 		"COOKIE_SECURE",
+		"ADMIN_HOST",
+		"BOOTSTRAP_ADMIN_USERNAME",
+		"BOOTSTRAP_ADMIN_PASSWORD",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -215,6 +218,132 @@ func TestLoad_CookieSecureDefaultsAndOverrides(t *testing.T) {
 			}
 			if cfg.CookieSecure != tc.want {
 				t.Fatalf("CookieSecure = %v, want %v", cfg.CookieSecure, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoad_AdminHostNormalization(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "default empty", raw: "", want: ""},
+		{name: "lowercase host", raw: "admin.example.org", want: "admin.example.org"},
+		{name: "mixed case with whitespace and port", raw: "  Admin.Example.Org:8443  ", want: "admin.example.org"},
+		{name: "trailing dot with port", raw: "ADMIN.EXAMPLE.ORG.:443", want: "admin.example.org"},
+		{name: "ipv6 with port", raw: "[::1]:8080", want: "::1"},
+		{name: "ipv6 without port", raw: "[2001:DB8::1]", want: "2001:db8::1"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearTestEnv(t)
+			t.Setenv("DEBUG", "true")
+			if tc.raw != "" {
+				t.Setenv("ADMIN_HOST", tc.raw)
+			}
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() unexpected error: %v", err)
+			}
+			if cfg.AdminHost != tc.want {
+				t.Fatalf("AdminHost = %q, want %q", cfg.AdminHost, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoad_BootstrapAdminValidation(t *testing.T) {
+	const (
+		validJWTSecret = "0123456789abcdef0123456789abcdef"
+		validInternal  = "fedcba9876543210fedcba9876543210"
+	)
+
+	tests := []struct {
+		name     string
+		debug    string
+		username string
+		password string
+		wantErr  bool
+	}{
+		{
+			name:    "both unset is valid",
+			debug:   "false",
+			wantErr: false,
+		},
+		{
+			name:     "only username set is rejected",
+			debug:    "true",
+			username: "rootadmin",
+			wantErr:  true,
+		},
+		{
+			name:     "only password set is rejected",
+			debug:    "true",
+			password: "strongpassword123",
+			wantErr:  true,
+		},
+		{
+			name:     "prod rejects 11-char password",
+			debug:    "false",
+			username: "rootadmin",
+			password: "12345678901",
+			wantErr:  true,
+		},
+		{
+			name:     "prod accepts 12-char password",
+			debug:    "false",
+			username: "rootadmin",
+			password: "123456789012",
+			wantErr:  false,
+		},
+		{
+			name:     "debug rejects 7-char password",
+			debug:    "true",
+			username: "rootadmin",
+			password: "1234567",
+			wantErr:  true,
+		},
+		{
+			name:     "debug accepts 8-char password",
+			debug:    "true",
+			username: "rootadmin",
+			password: "12345678",
+			wantErr:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearTestEnv(t)
+			t.Setenv("DEBUG", tc.debug)
+			t.Setenv("JWT_SECRET", validJWTSecret)
+			t.Setenv("INTERNAL_API_TOKEN", validInternal)
+			if tc.username != "" {
+				t.Setenv("BOOTSTRAP_ADMIN_USERNAME", tc.username)
+			}
+			if tc.password != "" {
+				t.Setenv("BOOTSTRAP_ADMIN_PASSWORD", tc.password)
+			}
+
+			cfg, err := Load()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error from Load(), got nil (cfg=%+v)", cfg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() unexpected error: %v", err)
+			}
+			if cfg.BootstrapAdminUsername != tc.username {
+				t.Fatalf("BootstrapAdminUsername = %q, want %q", cfg.BootstrapAdminUsername, tc.username)
+			}
+			if cfg.BootstrapAdminPassword != tc.password {
+				t.Fatalf("BootstrapAdminPassword mismatch")
 			}
 		})
 	}
