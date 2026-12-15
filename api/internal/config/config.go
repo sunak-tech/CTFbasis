@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -68,6 +69,10 @@ type Config struct {
 
 	CTFdSSOSecret         string
 	CTFdSSOMaxSkewSeconds int
+
+	AdminHost              string
+	BootstrapAdminUsername string
+	BootstrapAdminPassword string
 
 	Port string
 }
@@ -137,6 +142,10 @@ func Load() (*Config, error) {
 		CTFdSSOSecret:         getEnv("CTFD_SSO_SECRET", ""),
 		CTFdSSOMaxSkewSeconds: getEnvInt("CTFD_SSO_MAX_SKEW_SECONDS", 120),
 
+		AdminHost:              normalizeHost(getEnv("ADMIN_HOST", "")),
+		BootstrapAdminUsername: getEnv("BOOTSTRAP_ADMIN_USERNAME", ""),
+		BootstrapAdminPassword: getEnv("BOOTSTRAP_ADMIN_PASSWORD", ""),
+
 		Port: getEnv("PORT", "8080"),
 	}
 
@@ -168,7 +177,45 @@ func Load() (*Config, error) {
 		}
 	}
 
+	if (cfg.BootstrapAdminUsername == "") != (cfg.BootstrapAdminPassword == "") {
+		return nil, fmt.Errorf("BOOTSTRAP_ADMIN_USERNAME and BOOTSTRAP_ADMIN_PASSWORD must both be set or both be empty")
+	}
+	if cfg.BootstrapAdminPassword != "" {
+		minLen := 12
+		if cfg.Debug {
+			minLen = 8
+		}
+		if len(cfg.BootstrapAdminPassword) < minLen {
+			return nil, fmt.Errorf("BOOTSTRAP_ADMIN_PASSWORD must be at least %d characters (got %d)", minLen, len(cfg.BootstrapAdminPassword))
+		}
+	}
+
 	return cfg, nil
+}
+
+func isDigitsOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeHost(raw string) string {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		return ""
+	}
+	if h, port, err := net.SplitHostPort(host); err == nil {
+		if isDigitsOnly(port) {
+			host = h
+		}
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	host = strings.TrimSuffix(host, ".")
+	return strings.ToLower(host)
 }
 
 func validateProductionSecret(name, value string) error {

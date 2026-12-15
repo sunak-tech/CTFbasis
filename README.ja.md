@@ -79,6 +79,7 @@ CTFbasis/
 - [CTFd SSO 連携仕様 v2](docs/ctfd-sso-contract.md)
 - [CTFd SSO プラグイン](ctfd-plugin/README.md)
 - [ローカル k3d 検証手順](docs/local-k3d-verification.md)
+- [Cloudflare Tunnel & Access (2FA) 設定ガイド](docs/cloudflare-tunnel-guide.md)
 - [Proxmox 本番セキュアインフラ設計・構築手順](docs/secure-infra-blueprint.md)
 - 設定リファレンス: [.env.example](.env.example)
 

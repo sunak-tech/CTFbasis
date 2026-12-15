@@ -58,6 +58,7 @@ func TestAdminRoutesRequireAuth(t *testing.T) {
 		{http.MethodGet, "/api/admin/instances"},
 		{http.MethodDelete, "/api/admin/instances/11111111-1111-1111-1111-111111111111"},
 		{http.MethodGet, "/api/admin/users"},
+		{http.MethodPost, "/api/admin/users"},
 		{http.MethodPost, "/api/admin/cleanup"},
 		{http.MethodGet, "/api/admin/stats"},
 	}
@@ -93,6 +94,7 @@ func TestAdminRoutesRequireAdminRole(t *testing.T) {
 		{http.MethodGet, "/api/admin/instances"},
 		{http.MethodDelete, "/api/admin/instances/11111111-1111-1111-1111-111111111111"},
 		{http.MethodGet, "/api/admin/users"},
+		{http.MethodPost, "/api/admin/users"},
 		{http.MethodPost, "/api/admin/cleanup"},
 		{http.MethodGet, "/api/admin/stats"},
 	}
@@ -494,4 +496,210 @@ func TestCORSPreflightExplicitHeadersWithCredentials(t *testing.T) {
 			t.Fatalf("Access-Control-Allow-Headers = %q, missing %q", allowHeaders, want)
 		}
 	}
+}
+
+func TestAdminHostSeparation_Router(t *testing.T) {
+	cfg := testConfig()
+	cfg.AdminHost = "admin.example.org"
+	cfg.AllowSelfRegister = true
+	cfg.CTFdSSOSecret = "router-sso-secret"
+	cfg.CTFdSSOMaxSkewSeconds = 120
+	e, _ := New(cfg, nil)
+
+	playerPair, err := auth.IssueTokenPair("00000000-0000-0000-0000-000000000001", "player", "test-secret", 60)
+	if err != nil {
+		t.Fatalf("issue player token: %v", err)
+	}
+	authorPair, err := auth.IssueTokenPair("00000000-0000-0000-0000-000000000002", "author", "test-secret", 60)
+	if err != nil {
+		t.Fatalf("issue author token: %v", err)
+	}
+	adminPair, err := auth.IssueTokenPair("00000000-0000-0000-0000-000000000003", "admin", "test-secret", 60)
+	if err != nil {
+		t.Fatalf("issue admin token: %v", err)
+	}
+
+	const sampleID = "11111111-1111-1111-1111-111111111111"
+	adminOnlyRoutes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/auth/login"},
+		{http.MethodGet, "/api/author/challenges"},
+		{http.MethodPost, "/api/challenges"},
+		{http.MethodPatch, "/api/challenges/" + sampleID},
+		{http.MethodDelete, "/api/challenges/" + sampleID},
+		{http.MethodPost, "/api/challenges/" + sampleID + "/publish"},
+		{http.MethodPost, "/api/challenges/" + sampleID + "/unpublish"},
+		{http.MethodPost, "/api/challenges/" + sampleID + "/artifact"},
+		{http.MethodGet, "/api/admin/instances"},
+		{http.MethodDelete, "/api/admin/instances/" + sampleID},
+		{http.MethodGet, "/api/admin/users"},
+		{http.MethodPost, "/api/admin/users"},
+		{http.MethodPost, "/api/admin/cleanup"},
+		{http.MethodGet, "/api/admin/stats"},
+		{http.MethodPatch, "/api/admin/users/" + sampleID + "/role"},
+	}
+
+	for _, route := range adminOnlyRoutes {
+		t.Run("portal host returns 404 without auth on "+route.method+" "+route.path, func(t *testing.T) {
+			req := httptest.NewRequest(route.method, route.path, strings.NewReader("{}"))
+			req.Host = "portal.example.org"
+			req.Header.Set("X-Forwarded-Host", "admin.example.org")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("expected 404 on portal host (unauth + spoofed XFH), got %d (body=%s)", rec.Code, rec.Body.String())
+			}
+		})
+
+		t.Run("portal host returns 404 even with admin JWT on "+route.method+" "+route.path, func(t *testing.T) {
+			req := httptest.NewRequest(route.method, route.path, strings.NewReader("{}"))
+			req.Host = "portal.example.org:443"
+			req.Header.Set("X-Forwarded-Host", "admin.example.org")
+			req.Header.Set("Authorization", "Bearer "+adminPair.AccessToken)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("expected 404 on portal host (admin JWT), got %d (body=%s)", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	t.Run("portal host passes player routes and SSO route", func(t *testing.T) {
+		// GET /api/challenges/:id reaches handler (400 invalid UUID, not 404)
+		req1 := httptest.NewRequest(http.MethodGet, "/api/challenges/not-a-uuid", nil)
+		req1.Host = "portal.example.org"
+		req1.Header.Set("Authorization", "Bearer "+playerPair.AccessToken)
+		rec1 := httptest.NewRecorder()
+		e.ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusBadRequest {
+			t.Fatalf("GET /api/challenges/:id on portal: expected 400 (reached handler), got %d", rec1.Code)
+		}
+
+		// POST /api/challenges/:id/instances reaches handler (400 invalid UUID, not 404)
+		req2 := httptest.NewRequest(http.MethodPost, "/api/challenges/not-a-uuid/instances", nil)
+		req2.Host = "portal.example.org"
+		req2.Header.Set("Authorization", "Bearer "+playerPair.AccessToken)
+		rec2 := httptest.NewRecorder()
+		e.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/challenges/:id/instances on portal: expected 400 (reached handler), got %d", rec2.Code)
+		}
+
+		// POST /api/auth/sso/ctfd reaches handler (400 empty body, not 404)
+		req3 := httptest.NewRequest(http.MethodPost, "/api/auth/sso/ctfd", strings.NewReader("{}"))
+		req3.Host = "portal.example.org"
+		req3.Header.Set("Content-Type", "application/json")
+		rec3 := httptest.NewRecorder()
+		e.ServeHTTP(rec3, req3)
+		if rec3.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/auth/sso/ctfd on portal: expected 400 (reached handler), got %d", rec3.Code)
+		}
+	})
+
+	t.Run("admin host blocks SSO with 404", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/sso/ctfd", strings.NewReader("{}"))
+		req.Host = "ADMIN.EXAMPLE.ORG:443"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("POST /api/auth/sso/ctfd on admin host: expected 404, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("POST /api/auth/register is 403 on admin host and reaches validation on portal host", func(t *testing.T) {
+		reqAdmin := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{"username":"bob","password":"password1234"}`))
+		reqAdmin.Host = "admin.example.org"
+		reqAdmin.Header.Set("Content-Type", "application/json")
+		recAdmin := httptest.NewRecorder()
+		e.ServeHTTP(recAdmin, reqAdmin)
+		if recAdmin.Code != http.StatusForbidden {
+			t.Fatalf("POST /api/auth/register on admin host: expected 403, got %d (body=%s)", recAdmin.Code, recAdmin.Body.String())
+		}
+
+		reqPortal := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{}`))
+		reqPortal.Host = "portal.example.org"
+		reqPortal.Header.Set("Content-Type", "application/json")
+		recPortal := httptest.NewRecorder()
+		e.ServeHTTP(recPortal, reqPortal)
+		if recPortal.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/auth/register on portal host: expected 400 (reached handler validation), got %d (body=%s)", recPortal.Code, recPortal.Body.String())
+		}
+	})
+
+	t.Run("admin host allows POST /api/auth/login to reach handler", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader("{invalid-json"))
+		req.Host = "Admin.Example.Org:8443"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/auth/login on admin host: expected 400 (reached handler), got %d", rec.Code)
+		}
+	})
+
+	t.Run("admin host enforces RBAC on POST /api/admin/users", func(t *testing.T) {
+		for _, tc := range []struct {
+			role     string
+			token    string
+			wantCode int
+		}{
+			{"player", playerPair.AccessToken, http.StatusForbidden},
+			{"author", authorPair.AccessToken, http.StatusForbidden},
+			{"admin", adminPair.AccessToken, http.StatusBadRequest}, // reached handler validation
+		} {
+			req := httptest.NewRequest(http.MethodPost, "/api/admin/users", strings.NewReader("{}"))
+			req.Host = "admin.example.org"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantCode {
+				t.Fatalf("POST /api/admin/users as %s: expected %d, got %d (body=%s)", tc.role, tc.wantCode, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("admin host allows author/admin to test challenge read and spawn", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/challenges/not-a-uuid/instances", nil)
+		req.Host = "admin.example.org"
+		req.Header.Set("Authorization", "Bearer "+authorPair.AccessToken)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/challenges/:id/instances as author on admin host: expected 400 (reached handler), got %d", rec.Code)
+		}
+	})
+
+	t.Run("GET /api/auth/config reflects request host", func(t *testing.T) {
+		check := func(host string, wantAdmin, wantPass, wantReg bool) {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, "/api/auth/config", nil)
+			req.Host = host
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("host=%s: expected 200, got %d", host, rec.Code)
+			}
+			var resp map[string]bool
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if resp["is_admin_host"] != wantAdmin || resp["allow_password_login"] != wantPass || resp["allow_self_register"] != wantReg {
+				t.Fatalf("host=%s: got %v, want admin=%v pass=%v reg=%v", host, resp, wantAdmin, wantPass, wantReg)
+			}
+		}
+		check("admin.example.org", true, true, false)
+		check("portal.example.org", false, false, true)
+	})
 }

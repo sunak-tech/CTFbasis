@@ -1,6 +1,8 @@
 import { clearKnownInstances } from "./instance-tracker";
 import type { AccessTokenResponse, AuthConfig } from "./types";
 
+export type { AuthConfig };
+
 const ACCESS_TOKEN_KEY = "ctfbasis_access_token";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
@@ -86,7 +88,14 @@ export async function fetchAuthConfig(): Promise<AuthConfig> {
   if (!res.ok) {
     throw new AuthError(res.status, "認証設定の取得に失敗しました");
   }
-  return (await res.json()) as AuthConfig;
+  const raw = (await res.json()) as Partial<AuthConfig>;
+  return {
+    allow_self_register:
+      typeof raw.allow_self_register === "boolean" ? raw.allow_self_register : false,
+    allow_password_login:
+      typeof raw.allow_password_login === "boolean" ? raw.allow_password_login : true,
+    is_admin_host: typeof raw.is_admin_host === "boolean" ? raw.is_admin_host : true,
+  };
 }
 
 export async function login(username: string, password: string): Promise<void> {

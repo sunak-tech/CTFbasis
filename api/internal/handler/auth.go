@@ -18,6 +18,7 @@ import (
 	"github.com/labstack/echo/v4"
 	sqlc "github.com/sunak-tech/CTFbasis/api/db/sqlc"
 	"github.com/sunak-tech/CTFbasis/api/internal/auth"
+	appmiddleware "github.com/sunak-tech/CTFbasis/api/internal/middleware"
 )
 
 // pgUniqueViolationCode は Postgres の unique_violation エラーコード。
@@ -50,7 +51,9 @@ type accessTokenResponse struct {
 }
 
 type authConfigResponse struct {
-	AllowSelfRegister bool `json:"allow_self_register"`
+	AllowSelfRegister  bool `json:"allow_self_register"`
+	AllowPasswordLogin bool `json:"allow_password_login"`
+	IsAdminHost        bool `json:"is_admin_host"`
 }
 
 func (h *Handler) setRefreshTokenCookie(c echo.Context, token string) {
@@ -81,8 +84,15 @@ func (h *Handler) clearRefreshTokenCookie(c echo.Context) {
 // GET /api/auth/config
 // ログイン・登録画面が参照する公開認証設定を返す（認証不要）。
 func (h *Handler) AuthConfig(c echo.Context) error {
+	adminHost := appmiddleware.NormalizeHost(h.Cfg.AdminHost)
+	isAdminHost := appmiddleware.IsAdminHostRequest(c, adminHost)
+	allowPasswordLogin := isAdminHost
+	allowSelfRegister := h.Cfg.AllowSelfRegister && (adminHost == "" || !isAdminHost)
+
 	return c.JSON(http.StatusOK, authConfigResponse{
-		AllowSelfRegister: h.Cfg.AllowSelfRegister,
+		AllowSelfRegister:  allowSelfRegister,
+		AllowPasswordLogin: allowPasswordLogin,
+		IsAdminHost:        isAdminHost,
 	})
 }
 
@@ -106,6 +116,10 @@ func (h *Handler) Login(c echo.Context) error {
 		return echo.ErrUnauthorized
 	}
 
+	if appmiddleware.NormalizeHost(h.Cfg.AdminHost) != "" && user.Role == "player" {
+		return echo.NewHTTPError(http.StatusForbidden, "player login is not allowed on admin host")
+	}
+
 	pair, err := auth.IssueTokenPair(user.ID.String(), user.Role, h.Cfg.JWTSecret, h.Cfg.JWTExpireMinutes)
 	if err != nil {
 		return echo.ErrInternalServerError
@@ -121,7 +135,8 @@ func (h *Handler) Login(c echo.Context) error {
 // HttpOnly Cookie でリフレッシュトークンを設定しアクセストークンを返す（自動ログイン）。
 // author への昇格は admin が PATCH /api/admin/users/:id/role で行う（UpdateUserRoleAdmin 参照）。
 func (h *Handler) Register(c echo.Context) error {
-	if !h.Cfg.AllowSelfRegister {
+	adminHost := appmiddleware.NormalizeHost(h.Cfg.AdminHost)
+	if !h.Cfg.AllowSelfRegister || (adminHost != "" && appmiddleware.IsAdminHostRequest(c, adminHost)) {
 		return echo.NewHTTPError(http.StatusForbidden, "self registration is disabled")
 	}
 
@@ -183,6 +198,9 @@ type ssoCTFdRequest struct {
 // 対応する CTFbasis ユーザーのリフレッシュ Cookie を設定しアクセストークンを返す。
 // 初回アクセス時は role=player でユーザーを自動作成する。
 func (h *Handler) SSOCTFd(c echo.Context) error {
+	if appmiddleware.NormalizeHost(h.Cfg.AdminHost) != "" && appmiddleware.IsAdminHostRequest(c, h.Cfg.AdminHost) {
+		return echo.ErrNotFound
+	}
 	if h.Cfg.CTFdSSOSecret == "" {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "ctfd sso is not configured")
 	}
@@ -266,6 +284,10 @@ func (h *Handler) SSOCTFd(c echo.Context) error {
 		}
 	}
 
+	if user.Role == "admin" || user.Role == "author" {
+		return echo.NewHTTPError(http.StatusForbidden, "privileged accounts cannot sign in via CTFd SSO")
+	}
+
 	pair, err := auth.IssueTokenPair(user.ID.String(), user.Role, h.Cfg.JWTSecret, h.Cfg.JWTExpireMinutes)
 	if err != nil {
 		return echo.ErrInternalServerError
@@ -313,6 +335,19 @@ func (h *Handler) Refresh(c echo.Context) error {
 	user, err := h.DB.Queries.GetUserByID(c.Request().Context(), uid)
 	if err != nil {
 		return echo.ErrUnauthorized
+	}
+
+	// ホスト分離が有効な場合、昇格・降格後のロールとホストの整合性を左右対称に検証する
+	if adminHost := appmiddleware.NormalizeHost(h.Cfg.AdminHost); adminHost != "" {
+		isAdminHost := appmiddleware.IsAdminHostRequest(c, adminHost)
+		if !isAdminHost && (user.Role == "admin" || user.Role == "author") {
+			h.clearRefreshTokenCookie(c)
+			return echo.NewHTTPError(http.StatusForbidden, "privileged accounts must use admin host")
+		}
+		if isAdminHost && user.Role == "player" {
+			h.clearRefreshTokenCookie(c)
+			return echo.NewHTTPError(http.StatusForbidden, "player accounts are not allowed on admin host")
+		}
 	}
 
 	pair, err := auth.IssueTokenPair(user.ID.String(), user.Role, h.Cfg.JWTSecret, h.Cfg.JWTExpireMinutes)

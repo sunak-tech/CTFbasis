@@ -8,6 +8,7 @@
 | [ctfd-sso-contract.md](ctfd-sso-contract.md) | 開発・運営 | CTFd SSO v2（HMAC-SHA256、Redis `nonce`、Cookie、`?next=`） |
 | [../ctfd-plugin/README.md](../ctfd-plugin/README.md) | 運営 | CTFd 独立 VM 向け公式プラグイン（`ctfbasis_sso`）の導入・テスト |
 | [local-k3d-verification.md](local-k3d-verification.md) | 開発・検証 | 擬似 3 層 `k3d`（`dev-k3d`）構築・デプロイ・境界テスト |
+| [cloudflare-tunnel-guide.md](cloudflare-tunnel-guide.md) | インフラ・運営 | Cloudflare Tunnel 2 本構成・Public Hostname・`admin.*` Access 2FA 設定手順 |
 | [secure-infra-blueprint.md](secure-infra-blueprint.md) | インフラ | 本番 Proxmox VE 4 VM + 3 層 k3s 設計・FW・2 段階 Helmfile Runbook・環境変数 |
 
 ```text

@@ -137,16 +137,20 @@ kubelet-arg:
 
 ### 3.3 外部公開・ドメイン分離
 
-運営系と問題系を**別 eTLD+1** に分離し、Web 問題の XSS から運営 Cookie を保護する。
+運営系と問題系を**別 eTLD+1** に分離して XSS からの Cookie 汚染を防ぎ、さらに `portal.*`（player 専用）と `admin.*`（運営・作問者専用 / Cloudflare Access 2FA）を分離する。
 
-| 用途 | ドメイン例 | 経路 |
+| 用途 | ドメイン例 | Tunnel / 経路 |
 |---|---|---|
-| CTFd | `ctf.example.org` | `ctfd-vm` 上の `cloudflared` → `http://localhost:8000` |
-| CTFbasis UI / API | `portal.example.org`, `api.example.org` | `k3s-sys-01` 上の `cloudflared` → `http://traefik.kube-system.svc.cluster.local:80` |
-| Web 問題 | `*.challs-xxx.com` (`web-<id>`, `inst-<id>`) | 同上（Cloudflare Edge TLS 終端 → Traefik `web` `:80`） |
-| Pwn / SSH | `play.challs-xxx.com`（Cloudflare DNS Only） | ルーター PF `TCP 30000-31000, 32000-32767` → `10.10.20.31`（`externalTrafficPolicy: Local`） |
+| CTFd | `ctf.example.org` | Tunnel `ctfd-vm` → `http://ctfd:8000`（Compose）または `http://localhost:8000`（`REVERSE_PROXY=true` 推奨） |
+| CTFbasis 参加者ポータル | `portal.example.org` | Tunnel `ctfbasis-k3s` → `http://traefik.kube-system.svc.cluster.local:80` |
+| CTFbasis 運営・作問 | `admin.example.org`（Access 2FA） | Tunnel `ctfbasis-k3s` → `http://traefik.kube-system.svc.cluster.local:80` |
+| Web 問題 | `*.challs-xxx.com` (`web-<id>`, `inst-<id>`) | Tunnel `ctfbasis-k3s` → 同上（Cloudflare Edge TLS 終端 → Traefik `web` `:80`） |
+| Pwn / SSH | `play.challs-xxx.com`（DNS Only） | ルーター PF `TCP 30000-31000, 32000-32767` → `10.10.20.31`（`externalTrafficPolicy: Local`） |
 
-> Challenge Worker を 2 台以上へ拡張する場合、ルーター直転送のままでは `Local` で別ノード着信パケットが破棄されるため、L4 LB を挟むか `NODEPORT_EXTERNAL_TRAFFIC_POLICY=Cluster` を使用する。
+- **Cloudflare Tunnel（2 本構成）**: `ctfbasis-k3s` は Public Hostname 3 件（`portal.*`, `admin.*`, `*.challs-xxx.com`）すべてを `http://traefik.kube-system.svc.cluster.local:80` へ転送（`/api/*` も Traefik `IngressRoute` が振り分け）。`ctfd-vm` は `ctf.example.org` のみを転送（画面操作の詳細は [cloudflare-tunnel-guide.md](cloudflare-tunnel-guide.md)）。
+- **Cloudflare Access（2FA）**: Zero Trust → Access → Applications → **Self-hosted** で `admin.example.org`（**Path は空**＝ホスト全体保護）を登録し、Allow ポリシーに運営・作問者メール（One-time PIN 等）を指定。
+- **100 MB アップロード上限**: Cloudflare 無料枠は 1 リクエスト 100 MB 超で `413` となるため、100 MB 超の `.tar` アップロード時は管理端末から `kubectl -n ctf-system port-forward svc/challenge-api 8080:8080` 経由で直接 API へ送信する（本番は `ADMIN_HOST` 検証があるため `-H "Host: admin.example.org"` を付与）。
+- **Challenge Worker 2 台以上**: ルーター直転送のままでは `Local` で別ノード着信パケットが破棄されるため、L4 LB を挟むか `NODEPORT_EXTERNAL_TRAFFIC_POLICY=Cluster` を使用する。
 
 ---
 
@@ -275,14 +279,14 @@ kubectl apply -k k8s/platform/policies
 ### Phase 5: CTFbasis 本体デプロイ
 1. 本番用ドメイン・イメージタグを [k8s/apps/overlays/prod-proxmox/](../k8s/apps/overlays/prod-proxmox/kustomization.yaml)（`kustomization.yaml`, `ingressroutes.yaml`, `patch-prod-env.yaml`）に反映する（`v*` タグ push で [.github/workflows/release.yml](../.github/workflows/release.yml) が `ghcr.io/<owner>/ctfbasis-{api,web}` を公開）。
 2. `ctf-system` に本番 Secret を作成（Git 管理外）：
-   - `ctfbasis-secrets`: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET`（64 文字以上）, `INTERNAL_API_TOKEN`（64 文字以上）, `REGISTRY_PUSH_USERNAME` (`api-pusher`), `REGISTRY_PUSH_PASSWORD`, `CTFD_SSO_SECRET`
+   - `ctfbasis-secrets`: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET`（64 文字以上）, `INTERNAL_API_TOKEN`（64 文字以上）, `REGISTRY_PUSH_USERNAME` (`api-pusher`), `REGISTRY_PUSH_PASSWORD`, `CTFD_SSO_SECRET`（初回管理者作成用に任意で `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD`［12 文字以上］を追加可。作成完了後は Secret から削除推奨）
    - `cloudflared-token`: `TUNNEL_TOKEN`
 3. マニフェスト適用 & ロールアウト確認：
    ```bash
    kubectl apply -k k8s/apps/overlays/prod-proxmox
    kubectl -n ctf-system rollout status deploy/postgres deploy/redis deploy/challenge-api deploy/web deploy/cloudflared
    ```
-4. ルーター PF（`TCP 30000-31000, 32000-32767` → `10.10.20.31`）と Cloudflare DNS / Tunnel Ingress を設定。
+4. ルーター PF（`TCP 30000-31000, 32000-32767` → `10.10.20.31`）と Cloudflare DNS / Tunnel（§3.3 の 2 本・Public Hostname 登録）・`admin.example.org` の Cloudflare Access（Self-hosted、Path 空）を設定。
 
 ### 本番公開前 検証チェックリスト
 - [ ] `k3s-chall-01` から Proxmox `:8006` / CTFd / LAN / Postgres `:5432` がタイムアウト（DROP）
@@ -299,6 +303,7 @@ kubectl apply -k k8s/platform/policies
 - **標準監視**: `metrics-server` + `/admin` 管理画面 + Cilium Hubble UI（`kubectl -n kube-system port-forward svc/hubble-ui 12000:80`）。
 - **拡張監視（任意）**: 長期ログやホスト異常検知が必要な場合のみ、`k3s-sys-01` 固定で `kube-prometheus-stack` / `loki` / `alloy`、`k3s-chall-*` 向け `tetragon` を追加。
 - **GitOps（任意）**: ArgoCD を導入する場合は `k8s/apps/overlays/prod-proxmox` と `k8s/platform/policies` のみを同期対象とし、Helmfile 基盤は手動管理とする。
+- **Cloudflare Access JWT 二重検証（任意）**: `challenge-api` 側で `Cf-Access-Jwt-Assertion` ヘッダを Cloudflare JWKS（`AUD` / `iss`）で検証する多層防御が必要な場合、`RequireAdminHost` ミドルウェアに検証処理を追加する。
 
 | 事象 | 一次対応 | 復旧 |
 |---|---|---|
@@ -321,6 +326,8 @@ kubectl apply -k k8s/platform/policies
 | `CHALLENGE_NODE_POOL` | `challenge` | `challenge` | 問題 Pod の `ctf.io/pool` 隔離 |
 | `WEB_REQUIRE_NON_ROOT` | `false`（厳格運用は `true`） | `false` | Web 問題に `runAsNonRoot: true` を強制（[作問ガイド](challenge-authoring-guide.md)） |
 | `ALLOW_SELF_REGISTER` | `false` | `true` | `/api/auth/register` 許可（本番は CTFd SSO のみ） |
+| `ADMIN_HOST` | `admin.example.org` | `""` | 運営・作問者専用ホスト（設定時、非該当ホストの運営 API・パスワードログインを `404` 遮断） |
+| `BOOTSTRAP_ADMIN_USERNAME` / `PASSWORD` | Secret（任意・作成後削除） | `""` | `admin` が 0 人の起動時のみ初期管理者を 1 回作成（`DEBUG=false` は 12 文字以上） |
 | `COOKIE_SECURE` | `true` | `false` | `ctfbasis_refresh_token` HttpOnly Cookie の `Secure` 属性 |
 | `REDIS_URL` / `REDIS_PASSWORD` | `redis://redis.ctf-system...:6379` / Secret | 同左 / 任意 | レート制限・SSO `nonce` リプレイ防止 |
 | `CTFD_SSO_SECRET` / `CTFD_SSO_MAX_SKEW_SECONDS` | 64 文字以上 / `120` | 任意 / `120` | CTFd SSO 署名検証（[SSO 契約](ctfd-sso-contract.md)） |

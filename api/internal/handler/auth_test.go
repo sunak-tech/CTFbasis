@@ -316,6 +316,66 @@ func TestRegister_SetsHttpOnlyCookieAndOmitsRefreshTokenFromJSON(t *testing.T) {
 	assertRefreshCookieSet(t, cookie, true, jwtSecret)
 }
 
+func TestRegister_AdminHostBlockedEvenWhenAllowSelfRegisterTrue(t *testing.T) {
+	const jwtSecret = "unit-test-jwt-secret"
+	userID := uuid.New()
+
+	d := newStubDB(t, func(query string, args []driver.NamedValue) ([]string, [][]driver.Value, error) {
+		if strings.Contains(query, "INSERT INTO users") {
+			u := sqlc.User{
+				ID:             userID,
+				Username:       args[0].Value.(string),
+				HashedPassword: args[1].Value.(string),
+				Role:           "player",
+				CreatedAt:      time.Now().UTC(),
+			}
+			return userRowCols, [][]driver.Value{userRowValues(u)}, nil
+		}
+		return nil, nil, fmt.Errorf("unexpected query: %s", query)
+	})
+	h := New(d, &config.Config{
+		AdminHost:         "admin.example.org",
+		JWTSecret:         jwtSecret,
+		JWTExpireMinutes:  60,
+		AllowSelfRegister: true,
+		CookieSecure:      true,
+	}, nil, nil, nil)
+	e := echo.New()
+
+	t.Run("admin host returns 403 and sets no cookie", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{"username":"bob","password":"password1234"}`))
+		req.Host = "ADMIN.EXAMPLE.ORG:443"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		err := h.Register(e.NewContext(req, rec))
+		var httpErr *echo.HTTPError
+		if !errors.As(err, &httpErr) || httpErr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden on admin host, got %v", err)
+		}
+		if len(rec.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("must not set refresh cookie on 403, got %v", rec.Header().Values("Set-Cookie"))
+		}
+	})
+
+	t.Run("portal host still allows self registration when AllowSelfRegister=true", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{"username":"bob","password":"password1234"}`))
+		req.Host = "portal.example.org"
+		req.Header.Set("X-Forwarded-Host", "admin.example.org")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		if err := h.Register(e.NewContext(req, rec)); err != nil {
+			t.Fatalf("expected portal host Register to succeed, got %v", err)
+		}
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201", rec.Code)
+		}
+		assertAccessTokenOnlyJSON(t, rec.Body.Bytes(), jwtSecret)
+		assertRefreshCookieSet(t, findCookie(t, rec, RefreshTokenCookieName), true, jwtSecret)
+	})
+}
+
 func TestLogout_ClearsRefreshCookie(t *testing.T) {
 	for _, secure := range []bool{true, false} {
 		t.Run(fmt.Sprintf("CookieSecure=%v", secure), func(t *testing.T) {
@@ -620,4 +680,429 @@ func TestSSOCTFd_NonceReplayAndFailClosed(t *testing.T) {
 			t.Fatalf("expected 503 ServiceUnavailable on NonceStore error, got %v", err)
 		}
 	})
+}
+
+func TestAuthConfig_AdminHostSeparation(t *testing.T) {
+	tests := []struct {
+		name              string
+		adminHost         string
+		allowSelfRegister bool
+		reqHost           string
+		xForwardedHost    string
+		wantSelfRegister  bool
+		wantPasswordLogin bool
+		wantIsAdminHost   bool
+	}{
+		{
+			name:              "empty ADMIN_HOST preserves local single-host behavior (self register true)",
+			adminHost:         "",
+			allowSelfRegister: true,
+			reqHost:           "localhost:8080",
+			wantSelfRegister:  true,
+			wantPasswordLogin: true,
+			wantIsAdminHost:   true,
+		},
+		{
+			name:              "empty ADMIN_HOST preserves local single-host behavior (self register false)",
+			adminHost:         "",
+			allowSelfRegister: false,
+			reqHost:           "localhost:8080",
+			wantSelfRegister:  false,
+			wantPasswordLogin: true,
+			wantIsAdminHost:   true,
+		},
+		{
+			name:              "admin host enables password login and disables self register even if AllowSelfRegister=true",
+			adminHost:         "admin.example.org",
+			allowSelfRegister: true,
+			reqHost:           "ADMIN.EXAMPLE.ORG:443",
+			wantSelfRegister:  false,
+			wantPasswordLogin: true,
+			wantIsAdminHost:   true,
+		},
+		{
+			name:              "portal host disables password login and ignores spoofed X-Forwarded-Host",
+			adminHost:         "admin.example.org",
+			allowSelfRegister: false,
+			reqHost:           "portal.example.org",
+			xForwardedHost:    "admin.example.org",
+			wantSelfRegister:  false,
+			wantPasswordLogin: false,
+			wantIsAdminHost:   false,
+		},
+		{
+			name:              "portal host reflects AllowSelfRegister=true",
+			adminHost:         "admin.example.org",
+			allowSelfRegister: true,
+			reqHost:           "portal.example.org:443",
+			wantSelfRegister:  true,
+			wantPasswordLogin: false,
+			wantIsAdminHost:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			h := New(nil, &config.Config{
+				AdminHost:         tc.adminHost,
+				AllowSelfRegister: tc.allowSelfRegister,
+			}, nil, nil, nil)
+
+			req := httptest.NewRequest(http.MethodGet, "/api/auth/config", nil)
+			req.Host = tc.reqHost
+			if tc.xForwardedHost != "" {
+				req.Header.Set("X-Forwarded-Host", tc.xForwardedHost)
+			}
+			rec := httptest.NewRecorder()
+
+			if err := h.AuthConfig(e.NewContext(req, rec)); err != nil {
+				t.Fatalf("AuthConfig error: %v", err)
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+
+			var resp authConfigResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if resp.AllowSelfRegister != tc.wantSelfRegister ||
+				resp.AllowPasswordLogin != tc.wantPasswordLogin ||
+				resp.IsAdminHost != tc.wantIsAdminHost {
+				t.Fatalf("got %+v, want {AllowSelfRegister:%v AllowPasswordLogin:%v IsAdminHost:%v}",
+					resp, tc.wantSelfRegister, tc.wantPasswordLogin, tc.wantIsAdminHost)
+			}
+		})
+	}
+}
+
+func TestLogin_AdminHostRoleEnforcement(t *testing.T) {
+	const jwtSecret = "unit-test-jwt-secret"
+	hashed, err := auth.HashPassword("correct-horse-battery")
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+
+	users := map[string]sqlc.User{
+		"admin1":  {ID: uuid.New(), Username: "admin1", HashedPassword: hashed, Role: "admin", CreatedAt: time.Now().UTC()},
+		"author1": {ID: uuid.New(), Username: "author1", HashedPassword: hashed, Role: "author", CreatedAt: time.Now().UTC()},
+		"player1": {ID: uuid.New(), Username: "player1", HashedPassword: hashed, Role: "player", CreatedAt: time.Now().UTC()},
+	}
+
+	d := newStubDB(t, func(query string, args []driver.NamedValue) ([]string, [][]driver.Value, error) {
+		if strings.Contains(query, "FROM users WHERE username") {
+			u, ok := users[args[0].Value.(string)]
+			if !ok {
+				return userRowCols, nil, nil
+			}
+			return userRowCols, [][]driver.Value{userRowValues(u)}, nil
+		}
+		return nil, nil, fmt.Errorf("unexpected query: %s", query)
+	})
+	h := New(d, &config.Config{
+		AdminHost:        "admin.example.org",
+		JWTSecret:        jwtSecret,
+		JWTExpireMinutes: 60,
+		CookieSecure:     true,
+	}, nil, nil, nil)
+	e := echo.New()
+
+	for _, allowed := range []string{"admin1", "author1"} {
+		t.Run("allows "+allowed+" on admin host", func(t *testing.T) {
+			body := fmt.Sprintf(`{"username":%q,"password":"correct-horse-battery"}`, allowed)
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(body))
+			req.Host = "admin.example.org"
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			if err := h.Login(e.NewContext(req, rec)); err != nil {
+				t.Fatalf("Login(%s) error: %v", allowed, err)
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			assertAccessTokenOnlyJSON(t, rec.Body.Bytes(), jwtSecret)
+			assertRefreshCookieSet(t, findCookie(t, rec, RefreshTokenCookieName), true, jwtSecret)
+		})
+	}
+
+	t.Run("rejects player with correct password as 403 without setting cookie", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"player1","password":"correct-horse-battery"}`))
+		req.Host = "admin.example.org"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		err := h.Login(e.NewContext(req, rec))
+		var httpErr *echo.HTTPError
+		if !errors.As(err, &httpErr) || httpErr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden, got %v", err)
+		}
+		if len(rec.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("must not set refresh cookie on 403, got %v", rec.Header().Values("Set-Cookie"))
+		}
+	})
+
+	t.Run("rejects player with wrong password as 401 (does not leak existence/role)", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"player1","password":"wrong-password"}`))
+		req.Host = "admin.example.org"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		err := h.Login(e.NewContext(req, rec))
+		var httpErr *echo.HTTPError
+		if !errors.As(err, &httpErr) || httpErr.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 Unauthorized, got %v", err)
+		}
+	})
+}
+
+func TestSSOCTFd_AdminHostAndPrivilegedRoleRejection(t *testing.T) {
+	const (
+		jwtSecret = "unit-test-jwt-secret"
+		ssoSecret = "unit-test-ctfd-sso-secret"
+		maxSkew   = 120
+	)
+
+	makeSignedBody := func(id int64, username string, n string) string {
+		ts := time.Now().Unix()
+		sig := signSSOPayload(ssoSecret, id, username, ts, n)
+		return fmt.Sprintf(`{"ctfd_user_id":%d,"username":%q,"timestamp":%d,"nonce":%q,"signature":%q}`, id, username, ts, n, sig)
+	}
+
+	t.Run("returns 404 on admin host without touching NonceStore", func(t *testing.T) {
+		store := &stubNonceStore{}
+		h := New(nil, &config.Config{
+			AdminHost:             "admin.example.org",
+			JWTSecret:             jwtSecret,
+			JWTExpireMinutes:      60,
+			CTFdSSOSecret:         ssoSecret,
+			CTFdSSOMaxSkewSeconds: maxSkew,
+		}, nil, nil, store)
+		e := echo.New()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/sso/ctfd", strings.NewReader(makeSignedBody(10, "player1", "nonce0123456789abcdef01")))
+		req.Host = "ADMIN.EXAMPLE.ORG:443"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		err := h.SSOCTFd(e.NewContext(req, rec))
+		var httpErr *echo.HTTPError
+		if !errors.As(err, &httpErr) || httpErr.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 NotFound on admin host, got %v", err)
+		}
+		if store.calls != 0 {
+			t.Fatalf("expected NonceStore not to be called on admin host 404, got %d calls", store.calls)
+		}
+	})
+
+	for _, adminHost := range []string{"", "admin.example.org"} {
+		for _, role := range []string{"admin", "author"} {
+			t.Run(fmt.Sprintf("rejects %s role via SSO with 403 (AdminHost=%q)", role, adminHost), func(t *testing.T) {
+				stubUser := sqlc.User{
+					ID:         uuid.New(),
+					Username:   "staff_" + role,
+					Role:       role,
+					CreatedAt:  time.Now().UTC(),
+					CtfdUserID: sql.NullInt64{Int64: 99, Valid: true},
+				}
+				d := newStubDB(t, func(query string, _ []driver.NamedValue) ([]string, [][]driver.Value, error) {
+					if strings.Contains(query, "WHERE ctfd_user_id") {
+						return userRowCols, [][]driver.Value{userRowValues(stubUser)}, nil
+					}
+					return nil, nil, fmt.Errorf("unexpected query: %s", query)
+				})
+				store := &stubNonceStore{}
+				h := New(d, &config.Config{
+					AdminHost:             adminHost,
+					JWTSecret:             jwtSecret,
+					JWTExpireMinutes:      60,
+					CookieSecure:          true,
+					CTFdSSOSecret:         ssoSecret,
+					CTFdSSOMaxSkewSeconds: maxSkew,
+				}, nil, nil, store)
+				e := echo.New()
+
+				req := httptest.NewRequest(http.MethodPost, "/api/auth/sso/ctfd", strings.NewReader(makeSignedBody(99, stubUser.Username, "nonce9876543210fedcba99")))
+				req.Host = "portal.example.org"
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+
+				err := h.SSOCTFd(e.NewContext(req, rec))
+				var httpErr *echo.HTTPError
+				if !errors.As(err, &httpErr) || httpErr.Code != http.StatusForbidden {
+					t.Fatalf("expected 403 Forbidden for %s, got %v", role, err)
+				}
+				if len(rec.Header().Values("Set-Cookie")) != 0 {
+					t.Fatalf("must not set refresh cookie on 403, got %v", rec.Header().Values("Set-Cookie"))
+				}
+				if rec.Body.Len() != 0 {
+					t.Fatalf("must not write access token on 403, got %q", rec.Body.String())
+				}
+			})
+		}
+	}
+
+	t.Run("allows player on portal host even with spoofed X-Forwarded-Host", func(t *testing.T) {
+		stubUser := sqlc.User{
+			ID:         uuid.New(),
+			Username:   "ctfd_player",
+			Role:       "player",
+			CreatedAt:  time.Now().UTC(),
+			CtfdUserID: sql.NullInt64{Int64: 55, Valid: true},
+		}
+		d := newStubDB(t, func(query string, _ []driver.NamedValue) ([]string, [][]driver.Value, error) {
+			if strings.Contains(query, "WHERE ctfd_user_id") {
+				return userRowCols, [][]driver.Value{userRowValues(stubUser)}, nil
+			}
+			return nil, nil, fmt.Errorf("unexpected query: %s", query)
+		})
+		store := &stubNonceStore{}
+		h := New(d, &config.Config{
+			AdminHost:             "admin.example.org",
+			JWTSecret:             jwtSecret,
+			JWTExpireMinutes:      60,
+			CookieSecure:          true,
+			CTFdSSOSecret:         ssoSecret,
+			CTFdSSOMaxSkewSeconds: maxSkew,
+		}, nil, nil, store)
+		e := echo.New()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/sso/ctfd", strings.NewReader(makeSignedBody(55, "ctfd_player", "nonce555555555555555555")))
+		req.Host = "portal.example.org"
+		req.Header.Set("X-Forwarded-Host", "admin.example.org")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		if err := h.SSOCTFd(e.NewContext(req, rec)); err != nil {
+			t.Fatalf("expected player SSO on portal host to succeed, got %v", err)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		assertAccessTokenOnlyJSON(t, rec.Body.Bytes(), jwtSecret)
+		assertRefreshCookieSet(t, findCookie(t, rec, RefreshTokenCookieName), true, jwtSecret)
+	})
+}
+
+func TestRefresh_SymmetricAdminHostGuard(t *testing.T) {
+	const jwtSecret = "unit-test-jwt-secret"
+
+	tests := []struct {
+		name           string
+		reqHost        string
+		xForwardedHost string
+		dbRole         string
+		wantStatus     int
+	}{
+		{
+			name:       "portal host rejects admin and clears cookie",
+			reqHost:    "portal.example.org",
+			dbRole:     "admin",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "portal host rejects author and clears cookie",
+			reqHost:    "portal.example.org:443",
+			dbRole:     "author",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:           "portal host with spoofed X-Forwarded-Host still rejects admin and clears cookie",
+			reqHost:        "portal.example.org",
+			xForwardedHost: "admin.example.org",
+			dbRole:         "admin",
+			wantStatus:     http.StatusForbidden,
+		},
+		{
+			name:       "portal host allows player",
+			reqHost:    "portal.example.org",
+			dbRole:     "player",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "admin host rejects demoted player and clears cookie",
+			reqHost:    "admin.example.org",
+			dbRole:     "player",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "admin host (mixed case + port) rejects demoted player and clears cookie",
+			reqHost:    "ADMIN.EXAMPLE.ORG:8443",
+			dbRole:     "player",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "admin host allows admin",
+			reqHost:    "admin.example.org",
+			dbRole:     "admin",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "admin host allows author",
+			reqHost:    "admin.example.org",
+			dbRole:     "author",
+			wantStatus: http.StatusOK,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			userID := uuid.New()
+			stubUser := sqlc.User{
+				ID:        userID,
+				Username:  "user_" + tc.dbRole,
+				Role:      tc.dbRole,
+				CreatedAt: time.Now().UTC(),
+			}
+			pair, err := auth.IssueTokenPair(userID.String(), "player", jwtSecret, 60)
+			if err != nil {
+				t.Fatalf("issue token pair: %v", err)
+			}
+
+			d := newStubDB(t, func(query string, _ []driver.NamedValue) ([]string, [][]driver.Value, error) {
+				if strings.Contains(query, "FROM users WHERE id") {
+					return userRowCols, [][]driver.Value{userRowValues(stubUser)}, nil
+				}
+				return nil, nil, fmt.Errorf("unexpected query: %s", query)
+			})
+			h := New(d, &config.Config{
+				AdminHost:        "admin.example.org",
+				JWTSecret:        jwtSecret,
+				JWTExpireMinutes: 60,
+				CookieSecure:     true,
+			}, nil, nil, nil)
+			e := echo.New()
+
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil)
+			req.Host = tc.reqHost
+			if tc.xForwardedHost != "" {
+				req.Header.Set("X-Forwarded-Host", tc.xForwardedHost)
+			}
+			req.AddCookie(&http.Cookie{Name: RefreshTokenCookieName, Value: pair.RefreshToken})
+			rec := httptest.NewRecorder()
+
+			err = h.Refresh(e.NewContext(req, rec))
+			if tc.wantStatus == http.StatusOK {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200", rec.Code)
+				}
+				assertAccessTokenOnlyJSON(t, rec.Body.Bytes(), jwtSecret)
+				assertRefreshCookieSet(t, findCookie(t, rec, RefreshTokenCookieName), true, jwtSecret)
+				return
+			}
+
+			var httpErr *echo.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.Code != tc.wantStatus {
+				t.Fatalf("expected status %d, got err=%v", tc.wantStatus, err)
+			}
+			cleared := findCookie(t, rec, RefreshTokenCookieName)
+			if cleared.Value != "" || cleared.MaxAge != -1 || !cleared.HttpOnly || cleared.Path != "/api/auth" {
+				t.Fatalf("expected cleared refresh cookie on 403, got %+v", cleared)
+			}
+		})
+	}
 }

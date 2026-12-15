@@ -79,6 +79,7 @@ CTFbasis/
 - [CTFd SSO Contract (v2)](docs/ctfd-sso-contract.md)
 - [CTFd SSO Plugin](ctfd-plugin/README.md)
 - [Local k3d Verification](docs/local-k3d-verification.md)
+- [Cloudflare Tunnel & Access Guide](docs/cloudflare-tunnel-guide.md)
 - [Proxmox Secure Infrastructure & Runbook](docs/secure-infra-blueprint.md)
 - Configuration reference: [.env.example](.env.example)
 

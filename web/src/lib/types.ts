@@ -152,6 +152,8 @@ export interface AccessTokenResponse {
 
 export interface AuthConfig {
   allow_self_register: boolean;
+  allow_password_login: boolean;
+  is_admin_host: boolean;
 }
 
 export interface CreateChallengeRequest {

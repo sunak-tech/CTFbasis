@@ -2,22 +2,41 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { getRole } from "@/lib/auth";
+import { fetchAuthConfig, getRole } from "@/lib/auth";
 
 export default function AuthorLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [allowed, setAllowed] = useState(false);
 
   useEffect(() => {
-    const role = getRole();
-    if (role !== "author" && role !== "admin") {
-      router.replace("/challenges");
-      return;
+    let cancelled = false;
+
+    async function checkAccess() {
+      const role = getRole();
+      if (role !== "author" && role !== "admin") {
+        router.replace("/challenges");
+        return;
+      }
+
+      try {
+        const cfg = await fetchAuthConfig();
+        if (cancelled) return;
+        if (!cfg.is_admin_host) {
+          router.replace("/challenges");
+          return;
+        }
+        setAllowed(true);
+      } catch {
+        if (!cancelled) {
+          router.replace("/challenges");
+        }
+      }
     }
-    // role は JWTのlocalStorageから読むためクライアント専用。マウント後に
-    // 確認してから初めて描画を許可する意図的なガード。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setAllowed(true);
+
+    void checkAccess();
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
   if (!allowed) return null;

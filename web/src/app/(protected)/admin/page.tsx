@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { apiFetch, ApiError } from "@/lib/api-client";
 import { InstanceStatusBadge } from "@/components/InstanceStatusBadge";
@@ -17,6 +17,8 @@ import {
   type Instance,
   type UserRole,
 } from "@/lib/types";
+
+const CREATE_USER_ROLES: readonly UserRole[] = ["author", "admin", "player"];
 
 function formatDateTime(iso: string): string {
   const d = new Date(iso);
@@ -50,6 +52,13 @@ export default function AdminDashboardPage() {
 
   const [destroyingInstanceId, setDestroyingInstanceId] = useState<string | null>(null);
   const [instanceMessage, setInstanceMessage] = useState<string | null>(null);
+
+  const [newUsername, setNewUsername] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newRole, setNewRole] = useState<UserRole>("author");
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [createUserError, setCreateUserError] = useState<string | null>(null);
+  const [createUserMessage, setCreateUserMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -123,6 +132,41 @@ export default function AdminDashboardPage() {
       setError(err instanceof ApiError ? err.message : "ロール変更に失敗しました");
     } finally {
       setUpdatingUserId(null);
+    }
+  }
+
+  async function handleCreateUser(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const trimmedUsername = newUsername.trim();
+    if (!trimmedUsername) {
+      setCreateUserError("ユーザー名を入力してください");
+      return;
+    }
+    setCreatingUser(true);
+    setCreateUserError(null);
+    setCreateUserMessage(null);
+    try {
+      const created = await apiFetch<AdminUser>("/api/admin/users", {
+        method: "POST",
+        body: {
+          username: trimmedUsername,
+          password: newPassword,
+          role: newRole,
+        },
+      });
+      setNewUsername("");
+      setNewPassword("");
+      setNewRole("author");
+      setCreateUserMessage(`ユーザー ${created.username} (${created.role}) を作成しました`);
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setCreateUserError(err.message);
+      } else {
+        setCreateUserError("ユーザーの作成に失敗しました");
+      }
+    } finally {
+      setCreatingUser(false);
     }
   }
 
@@ -356,8 +400,85 @@ export default function AdminDashboardPage() {
       </section>
 
       {/* 全ユーザー一覧 */}
-      <section className="space-y-3">
+      <section className="space-y-4">
         <h2 className="text-lg font-semibold">全ユーザー一覧 ({users.length})</h2>
+
+        <form
+          onSubmit={handleCreateUser}
+          className="space-y-4 rounded-lg border border-black/10 p-4 dark:border-white/15"
+        >
+          <h3 className="text-sm font-semibold">スタッフアカウント作成</h3>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="space-y-1">
+              <label htmlFor="new-user-username" className="block text-xs font-medium">
+                ユーザー名
+              </label>
+              <input
+                id="new-user-username"
+                type="text"
+                required
+                autoComplete="off"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                className="w-full rounded border border-black/15 px-3 py-1.5 text-sm dark:border-white/20 dark:bg-black"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="new-user-password" className="block text-xs font-medium">
+                パスワード
+              </label>
+              <input
+                id="new-user-password"
+                type="password"
+                required
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="w-full rounded border border-black/15 px-3 py-1.5 text-sm dark:border-white/20 dark:bg-black"
+              />
+              <p className="text-xs text-black/60 dark:text-white/60">
+                本番は 12 文字以上、開発は 8 文字以上
+              </p>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="new-user-role" className="block text-xs font-medium">
+                ロール
+              </label>
+              <select
+                id="new-user-role"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as UserRole)}
+                className="w-full rounded border border-black/15 px-3 py-1.5 text-sm dark:border-white/20 dark:bg-black"
+              >
+                {CREATE_USER_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {createUserError && (
+            <p className="text-sm text-red-600 dark:text-red-400">{createUserError}</p>
+          )}
+          {createUserMessage && (
+            <p className="text-sm text-green-700 dark:text-green-400">{createUserMessage}</p>
+          )}
+
+          <div>
+            <button
+              type="submit"
+              disabled={creatingUser}
+              className="rounded bg-foreground px-4 py-1.5 text-sm text-background disabled:opacity-50"
+            >
+              {creatingUser ? "作成中..." : "アカウント作成"}
+            </button>
+          </div>
+        </form>
+
         {users.length === 0 ? (
           <p className="text-sm text-black/60 dark:text-white/60">ユーザーはいません。</p>
         ) : (
