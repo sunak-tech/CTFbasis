@@ -75,12 +75,17 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: azure/setup-kubectl@v4
+        with:
+          version: "v1.31.4"
 
       - name: Validate dev-k3d kustomize overlay
         run: kubectl kustomize k8s/apps/overlays/dev-k3d > /dev/null
 
       - name: Validate prod-proxmox kustomize overlay
         run: kubectl kustomize k8s/apps/overlays/prod-proxmox > /dev/null
+
+      - name: Validate platform policies kustomize
+        run: kubectl kustomize k8s/platform/policies > /dev/null
 
   ctfd-plugin:
     name: CTFd Plugin (Python)
