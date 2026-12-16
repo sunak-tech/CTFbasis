@@ -17,6 +17,7 @@ func clearTestEnv(t *testing.T) {
 		"ADMIN_HOST",
 		"BOOTSTRAP_ADMIN_USERNAME",
 		"BOOTSTRAP_ADMIN_PASSWORD",
+		"AUTO_MIGRATE",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -344,6 +345,77 @@ func TestLoad_BootstrapAdminValidation(t *testing.T) {
 			}
 			if cfg.BootstrapAdminPassword != tc.password {
 				t.Fatalf("BootstrapAdminPassword mismatch")
+			}
+		})
+	}
+}
+
+func TestLoad_AutoMigrateDefaultAndOverride(t *testing.T) {
+	const (
+		validJWTSecret = "0123456789abcdef0123456789abcdef"
+		validInternal  = "fedcba9876543210fedcba9876543210"
+	)
+
+	tests := []struct {
+		name        string
+		debug       string
+		autoMigrate string
+		want        bool
+	}{
+		{
+			name:        "unset defaults to true in production",
+			debug:       "false",
+			autoMigrate: "",
+			want:        true,
+		},
+		{
+			name:        "unset defaults to true in debug",
+			debug:       "true",
+			autoMigrate: "",
+			want:        true,
+		},
+		{
+			name:        "explicit false disables auto migrate",
+			debug:       "false",
+			autoMigrate: "false",
+			want:        false,
+		},
+		{
+			name:        "explicit 0 disables auto migrate",
+			debug:       "true",
+			autoMigrate: "0",
+			want:        false,
+		},
+		{
+			name:        "explicit true enables auto migrate",
+			debug:       "false",
+			autoMigrate: "true",
+			want:        true,
+		},
+		{
+			name:        "invalid value falls back to default true",
+			debug:       "true",
+			autoMigrate: "not-a-bool",
+			want:        true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearTestEnv(t)
+			t.Setenv("DEBUG", tc.debug)
+			t.Setenv("JWT_SECRET", validJWTSecret)
+			t.Setenv("INTERNAL_API_TOKEN", validInternal)
+			if tc.autoMigrate != "" {
+				t.Setenv("AUTO_MIGRATE", tc.autoMigrate)
+			}
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() unexpected error: %v", err)
+			}
+			if cfg.AutoMigrate != tc.want {
+				t.Fatalf("AutoMigrate = %v, want %v", cfg.AutoMigrate, tc.want)
 			}
 		})
 	}

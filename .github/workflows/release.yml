@@ -74,6 +74,7 @@ jobs:
             type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -85,3 +86,17 @@ jobs:
           build-args: ${{ matrix.build_args }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: Scan pushed image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ${{ steps.repo.outputs.image }}@${{ steps.build.outputs.digest }}
+          format: table
+          # Non-blocking by default so upstream base-image lag does not block emergency CTF releases.
+          # Switch exit-code to '1' for strict vulnerability gating.
+          exit-code: "0"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH

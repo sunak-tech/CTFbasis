@@ -26,7 +26,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25.x"
+          go-version: "1.26.x"
           cache-dependency-path: api/go.sum
 
       - name: Go vet
@@ -42,6 +42,14 @@ jobs:
 
       - name: Check sqlc generated code
         run: sqlc diff
+
+      - name: Install govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run govulncheck
+        run: govulncheck ./...
 
   web:
     name: Web (Next.js)
