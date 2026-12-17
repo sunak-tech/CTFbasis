@@ -10,6 +10,7 @@ data:
   IN_CLUSTER: "true"
   POSTGRES_HOST: "postgres.ctf-system.svc.cluster.local"
   POSTGRES_PORT: "5432"
+  AUTO_MIGRATE: "true"
   REDIS_URL: "redis://redis.ctf-system.svc.cluster.local:6379"
   BASE_DOMAIN: "challs.example.com"
   CONNECT_HOST: "play.challs.example.com"

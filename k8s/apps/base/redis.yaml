@@ -27,9 +27,9 @@ spec:
             - -c
             - |
               if [ -n "$REDIS_PASSWORD" ]; then
-                exec redis-server --appendonly yes --requirepass "$REDIS_PASSWORD"
+                exec redis-server --appendonly yes --maxmemory 192mb --maxmemory-policy allkeys-lru --requirepass "$REDIS_PASSWORD"
               else
-                exec redis-server --appendonly yes
+                exec redis-server --appendonly yes --maxmemory 192mb --maxmemory-policy allkeys-lru
               fi
           env:
             - name: REDIS_PASSWORD

@@ -19,27 +19,29 @@ kubectl get nodes -o wide --show-labels
 
 合格: 3 ノード `Ready`、`agent-1` にシステム Pod が 0 件。
 
-## 2. ビルド・デプロイ・マイグレーション
+## 2. ビルド・デプロイ
 
 ```bash
 # 1. イメージビルド & ローカルレジストリ Push (NEXT_PUBLIC_API_BASE_URL="" で同一オリジン)
 docker build -t localhost:5000/ctfbasis/api:dev api && docker push localhost:5000/ctfbasis/api:dev
 docker build --build-arg NEXT_PUBLIC_API_BASE_URL= -t localhost:5000/ctfbasis/web:dev web && docker push localhost:5000/ctfbasis/web:dev
 
-# 2. Secret 作成 & dev-k3d 適用
+# 2. Secret 作成 & dev-k3d 適用（DB マイグレーションは challenge-api 起動時に自動実行: AUTO_MIGRATE=true）
 kubectl create namespace ctf-system --dry-run=client -o yaml | kubectl apply -f -
 kubectl create secret generic ctfbasis-secrets -n ctf-system --from-literal=POSTGRES_DB=ctfbasis --from-literal=POSTGRES_USER=ctfbasis --from-literal=POSTGRES_PASSWORD=localdev_postgres_pass --from-literal=REDIS_PASSWORD=localdev_redis_pass --from-literal=JWT_SECRET=localdev_jwt_secret_change_me --from-literal=INTERNAL_API_TOKEN=localdev_master_secret_change_me --from-literal=REGISTRY_PUSH_USERNAME= --from-literal=REGISTRY_PUSH_PASSWORD= --from-literal=CTFD_SSO_SECRET=localdev_ctfd_sso_secret_change_me --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -k k8s/apps/overlays/dev-k3d
 kubectl rollout status deploy/postgres deploy/redis deploy/challenge-api deploy/web -n ctf-system --timeout=120s
 
-# 3. DB マイグレーション（別シェルで port-forward 実行後）
-kubectl port-forward -n ctf-system svc/postgres 5432:5432 &
-go run github.com/pressly/goose/v3/cmd/goose@latest -dir api/db/migrations postgres "postgres://ctfbasis:localdev_postgres_pass@127.0.0.1:5432/ctfbasis?sslmode=disable" up
-
-# 4. ヘルス確認
+# 3. ヘルス確認
 curl -fsS http://portal.127.0.0.1.nip.io:8080/healthz
 curl -fsS http://api.127.0.0.1.nip.io:8080/health
 ```
+
+> 通常起動時は `challenge-api` が組み込み `goose` マイグレーションを自動適用（`AUTO_MIGRATE=true`）するため、手動の `port-forward` + `goose up` は不要。`AUTO_MIGRATE=false` 運用時のみ以下を手動実行する:
+> ```bash
+> kubectl port-forward -n ctf-system svc/postgres 5432:5432 &
+> go run github.com/pressly/goose/v3/cmd/goose@latest -dir api/db/migrations postgres "postgres://ctfbasis:localdev_postgres_pass@127.0.0.1:5432/ctfbasis?sslmode=disable" up
+> ```
 
 ## 3. テスト用問題起動
 

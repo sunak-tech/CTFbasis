@@ -28,6 +28,7 @@ type Config struct {
 	PostgresUser     string
 	PostgresPassword string
 	PostgresSSLMode  string
+	AutoMigrate      bool
 
 	RedisURL      string
 	RedisPassword string
@@ -100,6 +101,7 @@ func Load() (*Config, error) {
 		PostgresUser:     getEnv("POSTGRES_USER", "ctfbasis"),
 		PostgresPassword: getEnv("POSTGRES_PASSWORD", "ctfbasis"),
 		PostgresSSLMode:  getEnv("POSTGRES_SSLMODE", "disable"),
+		AutoMigrate:      getEnvBool("AUTO_MIGRATE", true),
 
 		RedisURL:      getEnv("REDIS_URL", "redis://localhost:6379"),
 		RedisPassword: getEnv("REDIS_PASSWORD", ""),

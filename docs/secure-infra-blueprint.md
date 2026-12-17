@@ -281,7 +281,7 @@ kubectl apply -k k8s/platform/policies
 2. `ctf-system` に本番 Secret を作成（Git 管理外）：
    - `ctfbasis-secrets`: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET`（64 文字以上）, `INTERNAL_API_TOKEN`（64 文字以上）, `REGISTRY_PUSH_USERNAME` (`api-pusher`), `REGISTRY_PUSH_PASSWORD`, `CTFD_SSO_SECRET`（初回管理者作成用に任意で `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD`［12 文字以上］を追加可。作成完了後は Secret から削除推奨）
    - `cloudflared-token`: `TUNNEL_TOKEN`
-3. マニフェスト適用 & ロールアウト確認：
+3. マニフェスト適用 & ロールアウト確認（DB マイグレーションは `challenge-api` 起動時に `AUTO_MIGRATE=true` で自動実行）：
    ```bash
    kubectl apply -k k8s/apps/overlays/prod-proxmox
    kubectl -n ctf-system rollout status deploy/postgres deploy/redis deploy/challenge-api deploy/web deploy/cloudflared
@@ -329,7 +329,8 @@ kubectl apply -k k8s/platform/policies
 | `ADMIN_HOST` | `admin.example.org` | `""` | 運営・作問者専用ホスト（設定時、非該当ホストの運営 API・パスワードログインを `404` 遮断） |
 | `BOOTSTRAP_ADMIN_USERNAME` / `PASSWORD` | Secret（任意・作成後削除） | `""` | `admin` が 0 人の起動時のみ初期管理者を 1 回作成（`DEBUG=false` は 12 文字以上） |
 | `COOKIE_SECURE` | `true` | `false` | `ctfbasis_refresh_token` HttpOnly Cookie の `Secure` 属性 |
-| `REDIS_URL` / `REDIS_PASSWORD` | `redis://redis.ctf-system...:6379` / Secret | 同左 / 任意 | レート制限・SSO `nonce` リプレイ防止 |
+| `AUTO_MIGRATE` | `true` | `true` | `challenge-api` 起動時の自動 DB マイグレーション有効化 |
+| `REDIS_URL` / `REDIS_PASSWORD` | `redis://redis.ctf-system...:6379` / Secret | 同左 / 任意 | レート制限・SSO `nonce` リプレイ防止（[redis.yaml](../k8s/apps/base/redis.yaml) で `--maxmemory 192mb --maxmemory-policy allkeys-lru` による OOM 防止） |
 | `CTFD_SSO_SECRET` / `CTFD_SSO_MAX_SKEW_SECONDS` | 64 文字以上 / `120` | 任意 / `120` | CTFd SSO 署名検証（[SSO 契約](ctfd-sso-contract.md)） |
 | `MAX_ARTIFACT_MB` | `512` | `512` | tar アップロード上限 MB |
 | `MAX_INSTANCES_PER_USER` / `MAX_TOTAL_INSTANCES` | `3` / `100` | `3` / `100` | 同時起動上限（ユーザー別 / 全体、`0` で無制限） |

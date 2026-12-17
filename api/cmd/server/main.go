@@ -7,6 +7,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -20,7 +21,10 @@ import (
 	"github.com/sunak-tech/CTFbasis/api/internal/worker"
 )
 
-const pgUniqueViolationCode = "23505"
+const (
+	pgUniqueViolationCode = "23505"
+	startupMigrateTimeout = 60 * time.Second
+)
 
 type bootstrapUserQuerier interface {
 	ListUsers(ctx context.Context) ([]sqlc.User, error)
@@ -83,6 +87,17 @@ func main() {
 		log.Fatalf("failed to connect to db: %v", err)
 	}
 	defer d.Pool.Close()
+
+	if cfg.AutoMigrate {
+		migrateCtx, cancel := context.WithTimeout(ctx, startupMigrateTimeout)
+		err := d.Migrate(migrateCtx)
+		cancel()
+		if err != nil {
+			slog.Error("failed to run database migrations", "err", err)
+			d.Pool.Close()
+			os.Exit(1)
+		}
+	}
 
 	if err := bootstrapAdmin(ctx, d.Queries, cfg); err != nil {
 		log.Fatalf("failed to bootstrap admin user: %v", err)
