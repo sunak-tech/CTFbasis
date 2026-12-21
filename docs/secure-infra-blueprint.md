@@ -243,10 +243,15 @@ log_level = "warning"
 ```bash
 # k3s-cp-01 (config.yaml 配置後)
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.31.4+k3s1" sh -s - server
+mkdir -p ~/.kube && sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config && sudo chown "$(id -u):$(id -g)" ~/.kube/config && chmod 600 ~/.kube/config && export KUBECONFIG=~/.kube/config
 # k3s-sys-01 / k3s-chall-* (node-token 0600 + config.yaml 配置後)
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.31.4+k3s1" sh -s - agent
 
-# Stage 1: Cilium / cert-manager / Traefik + local-path-provisioner 固定
+# helm / helmfile 未導入の場合
+curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+curl -fsSL https://github.com/helmfile/helmfile/releases/download/v1.9.0/helmfile_1.9.0_linux_amd64.tar.gz | sudo tar -xz -C /usr/local/bin helmfile
+
+# Stage 1: Cilium / cert-manager / Traefik + local-path-provisioner 固定（実 IP が異なる場合は cilium/internal-ca/zot の IP を先に置換）
 helmfile -f k8s/platform/helmfile.yaml -l stage=base sync
 kubectl apply -f k8s/platform/kube-system/local-path-config.yaml
 ```
@@ -259,16 +264,21 @@ kubectl apply -f k8s/platform/cert-manager/internal-ca.yaml
 kubectl -n ctf-system wait --for=condition=Ready certificate/zot-tls-cert --timeout=120s
 # §5.1 の zot-htpasswd Secret 作成後に Stage 2 を実行
 helmfile -f k8s/platform/helmfile.yaml -l stage=registry sync
+# 内部 Root CA をエクスポートして各 Challenge Worker へ scp
+kubectl -n cert-manager get secret ctf-internal-root-ca-secret \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/ctf-internal-ca.crt
+scp /tmp/ctf-internal-ca.crt <USER>@<CHALLENGE_WORKER_IP>:/tmp/ctf-internal-ca.crt
 ```
-続けて §5.1 の `ctf-internal-ca.crt` と `registries.yaml` を各 Challenge Worker へ配置し `k3s-agent` を再起動する。
+続けて各 Challenge Worker に `/tmp/ctf-internal-ca.crt`（`/etc/rancher/k3s/certs/ctf-internal-ca.crt`）と §5.1 の `registries.yaml` を配置し `k3s-agent` を再起動する。
 
 ### Phase 4: gVisor + セキュリティポリシー適用
 ```bash
-# 各 Challenge Worker で runsc 導入
+# 各 Challenge Worker で runsc 導入（公式アーカイブ gvisor.tar.zstd / gvisor.tar.bz2）
 ARCH=$(uname -m); URL="https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}"
-wget -q "${URL}/runsc" "${URL}/runsc.sha512" "${URL}/containerd-shim-runsc-v1" "${URL}/containerd-shim-runsc-v1.sha512"
-sha512sum -c runsc.sha512 -c containerd-shim-runsc-v1.sha512 && rm -f *.sha512
-chmod a+rx runsc containerd-shim-runsc-v1 && sudo mv runsc containerd-shim-runsc-v1 /usr/local/bin/
+curl -fSLO "${URL}/gvisor.tar.zstd" && curl -fSLO "${URL}/gvisor.tar.zstd.sha512"
+sha512sum -c gvisor.tar.zstd.sha512
+sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+rm -f gvisor.tar.zstd gvisor.tar.zstd.sha512
 # §5.2 の runsc.toml / config.toml.tmpl 配置後に k3s-agent 再起動
 # ★ ここで Proxmox FW の k3s-chall-* 一時 OUT TCP 443 を無効化
 
