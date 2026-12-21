@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: cloudflared
-          image: cloudflare/cloudflared:2025.2.1
+          image: cloudflare/cloudflared:latest
           args:
             - tunnel
             - --no-autoupdate

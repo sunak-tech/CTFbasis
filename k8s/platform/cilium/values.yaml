@@ -26,6 +26,15 @@ operator:
       operator: "Equal"
       value: "system"
       effect: "NoSchedule"
+    # Required to break the Cilium bootstrap deadlock on fresh clusters:
+    # cilium-agent waits for cilium-operator to register CRDs before marking nodes Ready,
+    # while nodes carry not-ready:NoSchedule until cilium-agent is Ready.
+    - key: "node.kubernetes.io/not-ready"
+      operator: "Exists"
+      effect: "NoSchedule"
+    - key: "node.cilium.io/agent-not-ready"
+      operator: "Exists"
+      effect: "NoSchedule"
 
 hubble:
   enabled: true
