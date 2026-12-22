@@ -22,7 +22,7 @@ CTFd をスコアボード・チーム・フラグ管理に専念させ、CTFbas
 
 ## 使い方
 
-- **作問者 (`/author/challenges`)**: 問題作成 → `docker save` した `.tar`（既定上限 `512MB`）と `internal_port` をアップロード → **公開** → CTFd 向けディープリンクをワンクリックコピー。公開済み `web_shared` への再アップロードは自動ローリング更新。詳細: [作問ガイド](docs/challenge-authoring-guide.md)。
+- **作問者 (`/author/challenges`)**: 問題作成 → `docker save` した `.tar`（API 既定 `512MB`／**Cloudflare 無料 Tunnel 経由は `100MB` 上限**、超過時は `kubectl port-forward` で送信）と `internal_port` をアップロード → **公開** → CTFd 向けディープリンクをワンクリックコピー。公開済み `web_shared` への再アップロードは自動ローリング更新。なお Web 問題は `CHOWN` 剥奪のため標準 `nginx:alpine` は起動不可（`nginxinc/nginx-unprivileged:alpine` 等の非 root イメージを使用）。詳細: [作問ガイド](docs/challenge-authoring-guide.md)。
 - **参加者 (`/challenges`, `/instances`)**: `web_shared` は共有 URL へ直接アクセス。個別問題は **起動**（既定 `3` 台/ユーザー、TTL 自動回収）。`/instances` から再起動・破棄可（SSH パスワードは初回のみ表示）。
 - **管理者 (`/admin`)**: 統計・問題・インスタンス・ユーザー管理、ロール変更、強制破棄、手動クリーンアップ（自動回収は `CLEANUP_INTERVAL_SECONDS` 既定 `60` 秒間隔）。
 
@@ -45,7 +45,7 @@ helmfile -f k8s/platform/helmfile.yaml -l stage=base sync
 kubectl apply -f k8s/platform/cert-manager/internal-ca.yaml
 kubectl apply -k k8s/platform/policies
 # zot-htpasswd Secret 作成後
-helmfile -f k8s/platform/helmfile.yaml -l stage=registry sync
+kubectl apply -f k8s/platform/zot/zot.yaml
 # ctfbasis-secrets / cloudflared-token 作成後
 kubectl apply -k k8s/apps/overlays/prod-proxmox
 ```

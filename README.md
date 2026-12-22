@@ -22,7 +22,7 @@ CTFd handles scoreboards, teams, and flags; CTFbasis handles `docker save` tar p
 
 ## Role Workflows
 
-- **Author (`/author/challenges`)**: Create challenge → upload `docker save` `.tar` (default max `512MB`) + `internal_port` → **Publish** → 1-click copy CTFd deep-link Markdown. Re-uploading a published `web_shared` auto-rolls out the Pod/Service. See [Challenge Authoring Guide](docs/challenge-authoring-guide.md).
+- **Author (`/author/challenges`)**: Create challenge → upload `docker save` `.tar` (API default `512MB`; **100MB max via Cloudflare Free Tunnel** — use `kubectl port-forward` for larger images) + `internal_port` → **Publish** → 1-click copy CTFd deep-link Markdown. Re-uploading a published `web_shared` auto-rolls out the Pod/Service. Note: standard `nginx:alpine` fails on Web challenges because `CHOWN` is dropped — use non-root images (e.g., `nginxinc/nginx-unprivileged:alpine`). See [Challenge Authoring Guide](docs/challenge-authoring-guide.md).
 - **Player (`/challenges`, `/instances`)**: Open `web_shared` URL directly, or **Spawn** isolated instances (default `3`/user, auto TTL cleanup). Restart or destroy from `/instances`; SSH passwords are shown once.
 - **Admin (`/admin`)**: View stats/challenges/instances/users, change roles, force-destroy instances, or trigger manual cleanup (auto-runs every `CLEANUP_INTERVAL_SECONDS`, default `60s`).
 
@@ -45,7 +45,7 @@ helmfile -f k8s/platform/helmfile.yaml -l stage=base sync
 kubectl apply -f k8s/platform/cert-manager/internal-ca.yaml
 kubectl apply -k k8s/platform/policies
 # Create zot-htpasswd Secret, then:
-helmfile -f k8s/platform/helmfile.yaml -l stage=registry sync
+kubectl apply -f k8s/platform/zot/zot.yaml
 # Create ctfbasis-secrets & cloudflared-token, then:
 kubectl apply -k k8s/apps/overlays/prod-proxmox
 ```
