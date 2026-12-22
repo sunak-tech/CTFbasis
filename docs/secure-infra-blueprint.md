@@ -213,16 +213,14 @@ log_level = "warning"
   directfs = "true"
 ```
 
-`/var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl`（`config.toml` のヘッダを確認し v2/v3 に合わせる）：
+`/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.tmpl`（k3s `v1.31.6+k3s1` 以降は containerd v2.0 / version = 3）：
 ```toml
 {{ template "base" . }}
-# k3s v1.32+ (containerd v2 / version = 3)
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
   runtime_type = "io.containerd.runsc.v1"
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc.options]
   TypeUrl = "io.containerd.runsc.v1.options"
   ConfigPath = "/etc/containerd/runsc.toml"
-# k3s v1.31 以前 (containerd v1.7 / version = 2) は 'io.containerd.cri.v1.runtime' を "io.containerd.grpc.v1.cri" に置換
 ```
 
 ---
@@ -241,11 +239,11 @@ log_level = "warning"
 
 ### Phase 2: 3 層 k3s + 基盤アドオン Stage 1
 ```bash
-# k3s-cp-01 (config.yaml 配置後)
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.31.4+k3s1" sh -s - server
+# k3s-cp-01 (config.yaml 配置後 / containerd 2.0 + 最新 gVisor 対応のため v1.31.6+k3s1 以上を使用)
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.31.6+k3s1" sh -s - server
 mkdir -p ~/.kube && sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config && sudo chown "$(id -u):$(id -g)" ~/.kube/config && chmod 600 ~/.kube/config && export KUBECONFIG=~/.kube/config
 # k3s-sys-01 / k3s-chall-* (node-token 0600 + config.yaml 配置後)
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.31.4+k3s1" sh -s - agent
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.31.6+k3s1" sh -s - agent
 
 # helm / helmfile 未導入の場合
 curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
@@ -280,7 +278,7 @@ curl -fSLO "${URL}/gvisor.tar.zstd" && curl -fSLO "${URL}/gvisor.tar.zstd.sha512
 sha512sum -c gvisor.tar.zstd.sha512
 sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
 rm -f gvisor.tar.zstd gvisor.tar.zstd.sha512
-# §5.2 の runsc.toml / config.toml.tmpl 配置後に k3s-agent 再起動
+# §5.2 の runsc.toml / config-v3.toml.tmpl 配置後に k3s-agent 再起動
 # ★ ここで Proxmox FW の k3s-chall-* 一時 OUT TCP 443 を無効化
 
 # RuntimeClass / VAP / CCNP / CNP (Zot ノード Pull 許可) 一括適用
