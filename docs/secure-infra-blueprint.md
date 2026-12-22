@@ -158,11 +158,11 @@ kubelet-arg:
 
 | パス | 内容 |
 |---|---|
-| [k8s/platform/helmfile.yaml](../k8s/platform/helmfile.yaml) | 2 段階デプロイ（`stage=base`: Cilium/cert-manager/Traefik、`stage=registry`: Zot） |
+| [k8s/platform/helmfile.yaml](../k8s/platform/helmfile.yaml) | 基盤アドオンデプロイ（`stage=base`: Cilium / cert-manager / Traefik） |
 | [k8s/platform/cilium/values.yaml](../k8s/platform/cilium/values.yaml) | eBPF kube-proxy 置換 + Hubble |
 | [k8s/platform/cert-manager/internal-ca.yaml](../k8s/platform/cert-manager/internal-ca.yaml) | 内部 Root CA + Zot TLS 証明書 (`zot-tls-secret`) |
 | [k8s/platform/traefik/values.yaml](../k8s/platform/traefik/values.yaml) | System Worker 固定 Traefik v3（`web` `:80`） |
-| [k8s/platform/zot/values.yaml](../k8s/platform/zot/values.yaml) | Zot TLS + Push(`api-pusher`) / Pull(`node-puller`) RBAC 分離 |
+| [k8s/platform/zot/zot.yaml](../k8s/platform/zot/zot.yaml) | Zot TLS + `externalIPs` + Push(`api-pusher`) / Pull(`node-puller`) RBAC 分離 |
 | [k8s/platform/kube-system/local-path-config.yaml](../k8s/platform/kube-system/local-path-config.yaml) | `local-path-provisioner` helper Pod の System Worker 固定 |
 | [k8s/platform/policies/](../k8s/platform/policies/kustomization.yaml) | `RuntimeClass` (`gvisor`/`runc`/`kata`), `ValidatingAdmissionPolicy`, `CCNP` 隔離, `CNP` Zot ノード Pull 許可 |
 | [k8s/apps/base/](../k8s/apps/base/kustomization.yaml) | Namespace (PSA), RBAC, Postgres, Redis, `challenge-api`, `web`, 標準 NetworkPolicy |
@@ -262,8 +262,9 @@ kubectl apply -f k8s/platform/kube-system/local-path-config.yaml
 kubectl create namespace ctf-system --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f k8s/platform/cert-manager/internal-ca.yaml
 kubectl -n ctf-system wait --for=condition=Ready certificate/zot-tls-cert --timeout=120s
-# §5.1 の zot-htpasswd Secret 作成後に Stage 2 を実行
-helmfile -f k8s/platform/helmfile.yaml -l stage=registry sync
+# §5.1 の zot-htpasswd Secret 作成後に Zot をデプロイ
+kubectl apply -f k8s/platform/zot/zot.yaml
+kubectl -n ctf-system rollout status deploy/zot --timeout=120s
 # 内部 Root CA をエクスポートして各 Challenge Worker へ scp
 kubectl -n cert-manager get secret ctf-internal-root-ca-secret \
   -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/ctf-internal-ca.crt
