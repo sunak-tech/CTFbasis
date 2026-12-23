@@ -82,6 +82,8 @@ kind: PersistentVolumeClaim
 metadata:
   name: redis-pvc
   namespace: ctf-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
 spec:
   accessModes:
     - ReadWriteOnce
