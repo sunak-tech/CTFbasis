@@ -1,0 +1,77 @@
+# Lightweight single-replica Argo CD values (pinned to Tier 2 System Worker)
+# Deployed via: helmfile -f k8s/platform/helmfile.yaml -l stage=gitops sync
+# UI access (default, zero external exposure):
+#   kubectl -n argocd port-forward svc/argocd-server 8080:80
+# Initial admin password:
+#   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+
+global:
+  nodeSelector:
+    ctf.io/pool: system
+  tolerations:
+    - key: "ctf.io/pool"
+      operator: "Equal"
+      value: "system"
+      effect: "NoSchedule"
+
+# Disable optional components to keep memory footprint ~350-500 MiB
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
+
+applicationSet:
+  enabled: false
+
+redis-ha:
+  enabled: false
+
+configs:
+  params:
+    # Plain HTTP internally (accessed via kubectl port-forward or Cloudflare Tunnel)
+    server.insecure: true
+  cm:
+    # Allow remote Kustomize bases (e.g. Private CTFbasis-ops referencing Public CTFbasis)
+    kustomize.buildOptions: "--load-restrictor LoadRestrictionsNone"
+
+controller:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+repoServer:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+server:
+  replicas: 1
+  service:
+    type: ClusterIP
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "256Mi"
+
+redis:
+  resources:
+    requests:
+      cpu: "25m"
+      memory: "32Mi"
+    limits:
+      cpu: "100m"
+      memory: "128Mi"

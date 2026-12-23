@@ -5,8 +5,9 @@
 #      (and create the zot-htpasswd Secret in ctf-system)
 #   3. kubectl apply -f k8s/platform/zot/zot.yaml
 #
-# Optional add-ons (not required for core platform operation):
-#   - ArgoCD (if adopted, scope it to k8s/apps/overlays/prod-proxmox and k8s/platform/policies/)
+# Optional add-ons:
+#   - ArgoCD (GitOps): helmfile -f k8s/platform/helmfile.yaml -l stage=gitops sync
+#     (Scope it to Private CTFbasis-ops / k8s/apps/overlays/prod-proxmox and k8s/platform/policies/)
 #   - Extended monitoring (kube-prometheus-stack, Loki, Alloy, Tetragon;
 #     baseline observability uses metrics-server + /admin + Cilium Hubble)
 
@@ -17,6 +18,8 @@ repositories:
     url: https://charts.jetstack.io
   - name: traefik
     url: https://traefik.github.io/charts
+  - name: argo
+    url: https://argoproj.github.io/argo-helm
 
 releases:
   - name: cilium
@@ -51,7 +54,18 @@ releases:
     values:
       - ./traefik/values.yaml
 
+  # Optional GitOps add-on (single-replica Argo CD pinned to Tier 2 System Worker)
+  - name: argocd
+    namespace: argocd
+    createNamespace: true
+    labels:
+      stage: gitops
+    chart: argo/argo-cd
+    version: "7.8.28"
+    values:
+      - ./argocd/values.yaml
+
   # Note: Zot OCI Registry is deployed via plain manifest (k8s/platform/zot/zot.yaml)
   # for exact externalIPs, tcpSocket TLS+htpasswd probes, and hardened securityContext.
-  # Optional add-ons (deferred): Tetragon eBPF runtime security, ArgoCD,
+  # Optional add-ons (deferred): Tetragon eBPF runtime security
   # and extended observability stack (kube-prometheus-stack, loki, alloy).
