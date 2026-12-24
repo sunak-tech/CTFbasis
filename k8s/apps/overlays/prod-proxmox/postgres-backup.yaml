@@ -1,0 +1,141 @@
+# PostgreSQL automated backup CronJob (every 30 min, 48 generations = 24h on dedicated PVC)
+# Restore example:
+#   kubectl -n ctf-system run pg-restore --rm -it --image=postgres:16-alpine \
+#     --overrides='{"spec":{"nodeSelector":{"ctf.io/pool":"system"},"tolerations":[{"key":"ctf.io/pool","operator":"Equal","value":"system","effect":"NoSchedule"}]}}' \
+#     -- ... (see docs/secure-infra-blueprint.md)
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-backup-pvc
+  namespace: ctf-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-backup-ingress
+  namespace: ctf-system
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ctf-system
+          podSelector:
+            matchLabels:
+              app: postgres-backup
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  namespace: ctf-system
+spec:
+  schedule: "*/30 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app: postgres-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          nodeSelector:
+            ctf.io/pool: system
+          tolerations:
+            - key: ctf.io/pool
+              operator: Equal
+              value: system
+              effect: NoSchedule
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: pg-dump
+              image: postgres:16-alpine
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  TS=$(date -u +%Y%m%dT%H%M%SZ)
+                  OUT="/backups/ctfbasis-${TS}.sql.gz"
+                  TMP="${OUT}.tmp"
+                  pg_dump -h postgres.ctf-system.svc.cluster.local -p 5432 \
+                    -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+                    --no-owner --no-privileges \
+                    | gzip -c > "$TMP"
+                  gzip -t "$TMP"
+                  mv "$TMP" "$OUT"
+                  # Keep latest 48 backups (24 hours at 30-minute intervals)
+                  ls -1t /backups/ctfbasis-*.sql.gz | tail -n +49 | xargs -r rm -f
+                  COUNT=$(ls -1 /backups/ctfbasis-*.sql.gz | wc -l)
+                  SIZE=$(du -h "$OUT" | cut -f1)
+                  echo "Backup OK: ${OUT} (${SIZE}, total=${COUNT})"
+              env:
+                - name: POSTGRES_DB
+                  valueFrom:
+                    secretKeyRef:
+                      name: ctfbasis-secrets
+                      key: POSTGRES_DB
+                - name: POSTGRES_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: ctfbasis-secrets
+                      key: POSTGRES_USER
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: ctfbasis-secrets
+                      key: POSTGRES_PASSWORD
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                requests:
+                  cpu: "50m"
+                  memory: "64Mi"
+                limits:
+                  cpu: "250m"
+                  memory: "256Mi"
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: postgres-backup-pvc
+            - name: tmp
+              emptyDir: {}
