@@ -5,6 +5,8 @@ resources:
   - ../../base
   - cloudflared.yaml
   - ingressroutes.yaml
+  - postgres-backup.yaml
+  - cluster-monitor.yaml
 
 images:
   - name: ctfbasis/api

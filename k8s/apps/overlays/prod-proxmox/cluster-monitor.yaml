@@ -1,0 +1,317 @@
+# Ultra-lightweight cluster health & resource monitor CronJob (zero resident RAM)
+# Runs every 5 minutes, checks nodes/metrics/system pods/challenge-api /health,
+# and posts alerts to Discord when `discord-alert-webhook` Secret is present.
+#
+# Setup Discord webhook Secret (out-of-band, never commit to Git):
+#   kubectl -n ctf-system create secret generic discord-alert-webhook \
+#     --from-literal=WEBHOOK_URL='https://discord.com/api/webhooks/...' \
+#     --dry-run=client -o yaml | kubectl apply -f -
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cluster-monitor
+  namespace: ctf-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cluster-monitor-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cluster-monitor-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-monitor-reader
+subjects:
+  - kind: ServiceAccount
+    name: cluster-monitor
+    namespace: ctf-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-monitor-script
+  namespace: ctf-system
+data:
+  monitor.py: |-
+    import datetime
+    import json
+    import os
+    import re
+    import ssl
+    import sys
+    import urllib.error
+    import urllib.request
+
+    K8S_API = "https://kubernetes.default.svc"
+    SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+    WATCH_NAMESPACES = ["ctf-system", "kube-system", "cert-manager", "argocd"]
+    CPU_WARN_PCT = int(os.getenv("CPU_WARN_PCT", "90"))
+    MEM_WARN_PCT = int(os.getenv("MEM_WARN_PCT", "85"))
+    API_HEALTH_URL = os.getenv("API_HEALTH_URL", "http://challenge-api.ctf-system.svc.cluster.local:8080/health")
+    WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+    TEST_ALERT = os.getenv("TEST_ALERT", "").lower() in ("1", "true", "yes")
+
+
+    def parse_cpu_milli(q: str) -> float:
+        q = q.strip()
+        if q.endswith("n"):
+            return float(q[:-1]) / 1e6
+        if q.endswith("u"):
+            return float(q[:-1]) / 1e3
+        if q.endswith("m"):
+            return float(q[:-1])
+        return float(q) * 1000.0
+
+
+    def parse_mem_bytes(q: str) -> float:
+        q = q.strip()
+        units = {
+            "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "Ti": 1024**4,
+            "K": 1000, "M": 1000**2, "G": 1000**3, "T": 1000**4,
+        }
+        m = re.match(r"^([0-9.]+)([A-Za-z]*)$", q)
+        if not m:
+            return 0.0
+        val, unit = float(m.group(1)), m.group(2)
+        return val * units.get(unit, 1)
+
+
+    def k8s_get(path: str, token: str, ctx: ssl.SSLContext):
+        req = urllib.request.Request(
+            f"{K8S_API}{path}",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+
+    def post_discord(title: str, lines: list[str], color: int = 0xE74C3C):
+        if not WEBHOOK_URL:
+            print(f"[INFO] DISCORD_WEBHOOK_URL not set; alert logged only:\n{title}\n" + "\n".join(lines))
+            return
+        desc = "\n".join(lines)
+        if len(desc) > 3800:
+            desc = desc[:3780] + "\n...(truncated)"
+        payload = {
+            "embeds": [
+                {
+                    "title": title,
+                    "description": desc,
+                    "color": color,
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                }
+            ]
+        }
+        req = urllib.request.Request(
+            WEBHOOK_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "CTFbasis-ClusterMonitor/1.0",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            print(f"[INFO] Discord webhook sent (HTTP {resp.status})")
+
+
+    def main():
+        with open(f"{SA_DIR}/token", "r", encoding="utf-8") as f:
+            token = f.read().strip()
+        ctx = ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")
+
+        alerts: list[str] = []
+        summary: list[str] = []
+
+        # 1. Node conditions & allocatable capacity
+        nodes = k8s_get("/api/v1/nodes", token, ctx).get("items", [])
+        alloc = {}
+        for n in nodes:
+            name = n["metadata"]["name"]
+            alloc[name] = (
+                parse_cpu_milli(n["status"]["allocatable"]["cpu"]),
+                parse_mem_bytes(n["status"]["allocatable"]["memory"]),
+            )
+            for cond in n["status"].get("conditions", []):
+                ctype, status = cond.get("type"), cond.get("status")
+                if ctype == "Ready" and status != "True":
+                    alerts.append(f"Node `{name}` is NOT Ready (`{cond.get('reason')}`)")
+                if ctype in ("MemoryPressure", "DiskPressure", "PIDPressure") and status == "True":
+                    alerts.append(f"Node `{name}` reports `{ctype}=True`")
+
+        # 2. Node CPU / Memory usage (metrics-server)
+        try:
+            metrics = k8s_get("/apis/metrics.k8s.io/v1beta1/nodes", token, ctx).get("items", [])
+            for m in metrics:
+                name = m["metadata"]["name"]
+                if name not in alloc:
+                    continue
+                cpu_cap, mem_cap = alloc[name]
+                cpu_used = parse_cpu_milli(m["usage"]["cpu"])
+                mem_used = parse_mem_bytes(m["usage"]["memory"])
+                cpu_pct = (cpu_used / cpu_cap * 100.0) if cpu_cap > 0 else 0.0
+                mem_pct = (mem_used / mem_cap * 100.0) if mem_cap > 0 else 0.0
+                summary.append(f"`{name}`: CPU {cpu_pct:.0f}% / RAM {mem_pct:.0f}%")
+                if cpu_pct >= CPU_WARN_PCT:
+                    alerts.append(f"Node `{name}` high CPU: **{cpu_pct:.0f}%** (>= {CPU_WARN_PCT}%)")
+                if mem_pct >= MEM_WARN_PCT:
+                    alerts.append(f"Node `{name}` high RAM: **{mem_pct:.0f}%** (>= {MEM_WARN_PCT}%)")
+        except Exception as e:
+            alerts.append(f"metrics-server query failed: `{e}`")
+
+        # 3. Core namespace Pod health
+        for ns in WATCH_NAMESPACES:
+            try:
+                pods = k8s_get(f"/api/v1/namespaces/{ns}/pods", token, ctx).get("items", [])
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    continue
+                raise
+            for p in pods:
+                pname = p["metadata"]["name"]
+                phase = p["status"].get("phase", "")
+                if phase == "Succeeded":
+                    continue
+                # Skip self (current cluster-monitor pod)
+                if ns == "ctf-system" and p["metadata"].get("labels", {}).get("app") == "cluster-monitor":
+                    continue
+                if phase in ("Failed", "Unknown"):
+                    alerts.append(f"Pod `{ns}/{pname}` phase=`{phase}`")
+                    continue
+                for cs in p["status"].get("containerStatuses", []):
+                    waiting = cs.get("state", {}).get("waiting")
+                    if waiting and waiting.get("reason") in (
+                        "CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull",
+                        "CreateContainerConfigError", "CreateContainerError", "OOMKilled",
+                    ):
+                        alerts.append(f"Pod `{ns}/{pname}` (`{cs['name']}`): `{waiting['reason']}`")
+                    last_term = cs.get("lastState", {}).get("terminated")
+                    if last_term and last_term.get("reason") == "OOMKilled" and not cs.get("ready"):
+                        alerts.append(f"Pod `{ns}/{pname}` (`{cs['name']}`): `OOMKilled`")
+
+        # 4. challenge-api /health check
+        try:
+            with urllib.request.urlopen(API_HEALTH_URL, timeout=5) as resp:
+                if resp.status != 200:
+                    alerts.append(f"`challenge-api` `/health` returned HTTP `{resp.status}`")
+        except Exception as e:
+            alerts.append(f"`challenge-api` `/health` unreachable: `{e}`")
+
+        # 5. Latest postgres-backup Job check
+        try:
+            jobs = k8s_get("/apis/batch/v1/namespaces/ctf-system/jobs", token, ctx).get("items", [])
+            backup_jobs = [j for j in jobs if j["metadata"]["name"].startswith("postgres-backup-")]
+            backup_jobs.sort(key=lambda j: j["metadata"].get("creationTimestamp", ""), reverse=True)
+            if backup_jobs:
+                latest = backup_jobs[0]
+                if latest.get("status", {}).get("failed", 0) > 0 and latest.get("status", {}).get("succeeded", 0) == 0:
+                    alerts.append(f"Latest PostgreSQL backup Job `{latest['metadata']['name']}` FAILED")
+        except Exception as e:
+            alerts.append(f"Backup Job check failed: `{e}`")
+
+        print("[INFO] Summary: " + (", ".join(summary) if summary else "no metrics"))
+        if alerts:
+            print("[WARN] Alerts detected:\n- " + "\n- ".join(alerts))
+            body = [f"- {a}" for a in alerts]
+            if summary:
+                body.append("")
+                body.append("**Nodes**: " + " | ".join(summary))
+            post_discord("🚨 CTFbasis Cluster Alert", body, color=0xE74C3C)
+        elif TEST_ALERT:
+            body = ["All checks passed!"]
+            if summary:
+                body.append("**Nodes**: " + " | ".join(summary))
+            post_discord("✅ CTFbasis Monitor Test OK", body, color=0x2ECC71)
+        else:
+            print("[INFO] All checks healthy.")
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cluster-monitor
+  namespace: ctf-system
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 60
+      template:
+        metadata:
+          labels:
+            app: cluster-monitor
+        spec:
+          serviceAccountName: cluster-monitor
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          nodeSelector:
+            ctf.io/pool: system
+          tolerations:
+            - key: ctf.io/pool
+              operator: Equal
+              value: system
+              effect: NoSchedule
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: monitor
+              image: python:3.12-alpine
+              command: ["python3", "/scripts/monitor.py"]
+              env:
+                - name: CPU_WARN_PCT
+                  value: "90"
+                - name: MEM_WARN_PCT
+                  value: "85"
+                - name: DISCORD_WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: discord-alert-webhook
+                      key: WEBHOOK_URL
+                      optional: true
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: script
+                  mountPath: /scripts
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: "25m"
+                  memory: "32Mi"
+                limits:
+                  cpu: "200m"
+                  memory: "128Mi"
+          volumes:
+            - name: script
+              configMap:
+                name: cluster-monitor-script

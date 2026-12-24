@@ -309,9 +309,10 @@ kubectl apply -k k8s/platform/policies
 
 ## 7. 任意オプション & インシデント対応
 
-- **標準監視**: `metrics-server` + `/admin` 管理画面 + Cilium Hubble UI（`kubectl -n kube-system port-forward svc/hubble-ui 12000:80`）。
+- **標準監視 & Discord 通知**: `metrics-server` + `/admin` 管理画面 + Cilium Hubble UI（`kubectl -n kube-system port-forward svc/hubble-ui 12000:80`）+ [cluster-monitor.yaml](../k8s/apps/overlays/prod-proxmox/cluster-monitor.yaml)（5 分おきの軽量 CronJob でノード CPU/RAM・異常 Pod・`/health`・バックアップ失敗を検知）。`ctf-system` に `discord-alert-webhook` Secret（`WEBHOOK_URL`）を作成すると Discord へ通知される。
+- **PostgreSQL 自動バックアップ**: [postgres-backup.yaml](../k8s/apps/overlays/prod-proxmox/postgres-backup.yaml) が 30 分おきに `pg_dump` を `postgres-backup-pvc` へ最新 48 世代（24h 分）圧縮保存（`Prune=false` で保護）。
 - **拡張監視（任意）**: 長期ログやホスト異常検知が必要な場合のみ、`k3s-sys-01` 固定で `kube-prometheus-stack` / `loki` / `alloy`、`k3s-chall-*` 向け `tetragon` を追加。
-- **GitOps（任意）**: ArgoCD を導入する場合は `k8s/apps/overlays/prod-proxmox` と `k8s/platform/policies` のみを同期対象とし、Helmfile 基盤は手動管理とする。
+- **GitOps（任意）**: [k8s/platform/argocd/values.yaml](../k8s/platform/argocd/values.yaml)（`helmfile -f k8s/platform/helmfile.yaml -l stage=gitops sync`）で `k3s-sys-01` 固定の軽量 Argo CD を導入可能。`prod-proxmox` と `k8s/platform/policies` のみを同期対象とし、Helmfile 基盤と Secret 実値は手動管理とする。
 - **Cloudflare Access JWT 二重検証（任意）**: `challenge-api` 側で `Cf-Access-Jwt-Assertion` ヘッダを Cloudflare JWKS（`AUD` / `iss`）で検証する多層防御が必要な場合、`RequireAdminHost` ミドルウェアに検証処理を追加する。
 
 | 事象 | 一次対応 | 復旧 |
