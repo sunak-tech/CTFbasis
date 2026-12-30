@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import Link from "next/link";
 import { apiFetch, ApiError } from "@/lib/api-client";
 import { InstanceStatusBadge } from "@/components/InstanceStatusBadge";
+import { Pagination } from "@/components/Pagination";
 import {
   toChallenge,
   toInstance,
@@ -19,6 +20,14 @@ import {
 } from "@/lib/types";
 
 const CREATE_USER_ROLES: readonly UserRole[] = ["author", "admin", "player"];
+const PAGE_SIZE = 30;
+
+type InstanceStatusFilter = "active" | "terminated" | "all";
+
+function clampPage(page: number, totalItems: number, pageSize: number): number {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  return Math.min(Math.max(1, page), totalPages);
+}
 
 function formatDateTime(iso: string): string {
   const d = new Date(iso);
@@ -60,33 +69,74 @@ export default function AdminDashboardPage() {
   const [createUserError, setCreateUserError] = useState<string | null>(null);
   const [createUserMessage, setCreateUserMessage] = useState<string | null>(null);
 
+  const [challengesPage, setChallengesPage] = useState(1);
+  const [instancesPage, setInstancesPage] = useState(1);
+  const [usersPage, setUsersPage] = useState(1);
+  const [instanceFilter, setInstanceFilter] = useState<InstanceStatusFilter>("active");
+
+  const fetchAll = useCallback(async () => {
+    const [statsRes, instancesRes, usersRes, challengesRes] = await Promise.all([
+      apiFetch<AdminStats>("/api/admin/stats"),
+      apiFetch<ApiInstance[]>("/api/admin/instances"),
+      apiFetch<AdminUser[]>("/api/admin/users"),
+      apiFetch<ApiChallenge[]>("/api/author/challenges"),
+    ]);
+    return { statsRes, instancesRes, usersRes, challengesRes };
+  }, []);
+
+  const applyAdminData = useCallback(
+    (data: {
+      statsRes: AdminStats;
+      instancesRes: ApiInstance[];
+      usersRes: AdminUser[];
+      challengesRes: ApiChallenge[];
+    }) => {
+      setStats(data.statsRes);
+      setInstances(data.instancesRes.map(toInstance));
+      setUsers(data.usersRes);
+      setRoleDrafts(
+        Object.fromEntries(data.usersRes.map((u) => [u.id, u.role])) as Record<string, UserRole>,
+      );
+      setChallenges(data.challengesRes.map(toChallenge));
+    },
+    [],
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [statsRes, instancesRes, usersRes, challengesRes] = await Promise.all([
-        apiFetch<AdminStats>("/api/admin/stats"),
-        apiFetch<ApiInstance[]>("/api/admin/instances"),
-        apiFetch<AdminUser[]>("/api/admin/users"),
-        apiFetch<ApiChallenge[]>("/api/author/challenges"),
-      ]);
-      setStats(statsRes);
-      setInstances(instancesRes.map(toInstance));
-      setUsers(usersRes);
-      setRoleDrafts(
-        Object.fromEntries(usersRes.map((u) => [u.id, u.role])) as Record<string, UserRole>,
-      );
-      setChallenges(challengesRes.map(toChallenge));
+      const data = await fetchAll();
+      applyAdminData(data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "管理データの取得に失敗しました");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyAdminData, fetchAll]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let cancelled = false;
+    fetchAll()
+      .then((data) => {
+        if (!cancelled) {
+          applyAdminData(data);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof ApiError ? err.message : "管理データの取得に失敗しました");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyAdminData, fetchAll]);
 
   const challengeTitleById = useMemo(
     () => new Map(challenges.map((c) => [c.id, c.title])),
@@ -96,6 +146,50 @@ export default function AdminDashboardPage() {
     () => new Map(users.map((u) => [u.id, u.username])),
     [users],
   );
+
+  const activeInstances = useMemo(
+    () => instances.filter((inst) => inst.phase !== "terminated"),
+    [instances],
+  );
+  const terminatedInstances = useMemo(
+    () => instances.filter((inst) => inst.phase === "terminated"),
+    [instances],
+  );
+  const filteredInstances = useMemo(() => {
+    if (instanceFilter === "active") return activeInstances;
+    if (instanceFilter === "terminated") return terminatedInstances;
+    return instances;
+  }, [activeInstances, instanceFilter, instances, terminatedInstances]);
+
+  const safeChallengesPage = clampPage(challengesPage, challenges.length, PAGE_SIZE);
+  const safeInstancesPage = clampPage(instancesPage, filteredInstances.length, PAGE_SIZE);
+  const safeUsersPage = clampPage(usersPage, users.length, PAGE_SIZE);
+
+  const paginatedChallenges = useMemo(
+    () =>
+      challenges.slice(
+        (safeChallengesPage - 1) * PAGE_SIZE,
+        safeChallengesPage * PAGE_SIZE,
+      ),
+    [challenges, safeChallengesPage],
+  );
+  const paginatedInstances = useMemo(
+    () =>
+      filteredInstances.slice(
+        (safeInstancesPage - 1) * PAGE_SIZE,
+        safeInstancesPage * PAGE_SIZE,
+      ),
+    [filteredInstances, safeInstancesPage],
+  );
+  const paginatedUsers = useMemo(
+    () => users.slice((safeUsersPage - 1) * PAGE_SIZE, safeUsersPage * PAGE_SIZE),
+    [users, safeUsersPage],
+  );
+
+  function handleInstanceFilterChange(nextFilter: InstanceStatusFilter) {
+    setInstanceFilter(nextFilter);
+    setInstancesPage(1);
+  }
 
   async function handleCleanup() {
     setCleaning(true);
@@ -282,120 +376,179 @@ export default function AdminDashboardPage() {
         {challenges.length === 0 ? (
           <p className="text-sm text-black/60 dark:text-white/60">問題はまだありません。</p>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-black/10 dark:border-white/15">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-black/10 bg-black/[0.02] text-xs text-black/60 dark:border-white/15 dark:bg-white/[0.03] dark:text-white/60">
-                <tr>
-                  <th className="px-3 py-2">タイトル</th>
-                  <th className="px-3 py-2">状態</th>
-                  <th className="px-3 py-2">タイプ</th>
-                  <th className="px-3 py-2">カテゴリ / 難易度</th>
-                  <th className="px-3 py-2">イメージ / ポート</th>
-                  <th className="px-3 py-2">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/10 dark:divide-white/10">
-                {challenges.map((c) => (
-                  <tr key={c.id}>
-                    <td className="px-3 py-2 font-medium">{c.title}</td>
-                    <td className="px-3 py-2">
-                      <span
-                        className={`rounded px-2 py-0.5 text-xs font-medium ${
-                          c.published
-                            ? "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300"
-                            : "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300"
-                        }`}
-                      >
-                        {c.published ? "公開中" : "下書き"}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs">{c.type}</td>
-                    <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
-                      {c.category} / {c.difficulty}
-                    </td>
-                    <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
-                      {c.image ? `設定済 (port: ${c.internalPort ?? "-"})` : "未設定"}
-                    </td>
-                    <td className="px-3 py-2">
-                      <Link
-                        href={`/author/challenges/${c.id}`}
-                        className="text-xs text-blue-600 underline dark:text-blue-400"
-                      >
-                        編集
-                      </Link>
-                    </td>
+          <>
+            <div className="overflow-x-auto rounded-lg border border-black/10 dark:border-white/15">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-black/10 bg-black/[0.02] text-xs text-black/60 dark:border-white/15 dark:bg-white/[0.03] dark:text-white/60">
+                  <tr>
+                    <th className="px-3 py-2">タイトル</th>
+                    <th className="px-3 py-2">状態</th>
+                    <th className="px-3 py-2">タイプ</th>
+                    <th className="px-3 py-2">カテゴリ / 難易度</th>
+                    <th className="px-3 py-2">イメージ / ポート</th>
+                    <th className="px-3 py-2">操作</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-black/10 dark:divide-white/10">
+                  {paginatedChallenges.map((c) => (
+                    <tr key={c.id}>
+                      <td className="px-3 py-2 font-medium">{c.title}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded px-2 py-0.5 text-xs font-medium ${
+                            c.published
+                              ? "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300"
+                              : "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                          }`}
+                        >
+                          {c.published ? "公開中" : "下書き"}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs">{c.type}</td>
+                      <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
+                        {c.category} / {c.difficulty}
+                      </td>
+                      <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
+                        {c.image ? `設定済 (port: ${c.internalPort ?? "-"})` : "未設定"}
+                      </td>
+                      <td className="px-3 py-2">
+                        <Link
+                          href={`/author/challenges/${c.id}`}
+                          className="text-xs text-blue-600 underline dark:text-blue-400"
+                        >
+                          編集
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              currentPage={safeChallengesPage}
+              totalItems={challenges.length}
+              pageSize={PAGE_SIZE}
+              onPageChange={setChallengesPage}
+              ariaLabel="問題一覧のページネーション"
+            />
+          </>
         )}
       </section>
 
       {/* 全インスタンス一覧 */}
       <section className="space-y-3">
-        <h2 className="text-lg font-semibold">全インスタンス一覧 ({instances.length})</h2>
-        {instances.length === 0 ? (
-          <p className="text-sm text-black/60 dark:text-white/60">インスタンスはありません。</p>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-black/10 dark:border-white/15">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-black/10 bg-black/[0.02] text-xs text-black/60 dark:border-white/15 dark:bg-white/[0.03] dark:text-white/60">
-                <tr>
-                  <th className="px-3 py-2">状態</th>
-                  <th className="px-3 py-2">問題</th>
-                  <th className="px-3 py-2">ユーザー</th>
-                  <th className="px-3 py-2">接続先</th>
-                  <th className="px-3 py-2">有効期限</th>
-                  <th className="px-3 py-2">Instance ID</th>
-                  <th className="px-3 py-2">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/10 dark:divide-white/10">
-                {instances.map((inst) => {
-                  const busy = destroyingInstanceId === inst.id;
-                  return (
-                    <tr key={inst.id}>
-                      <td className="px-3 py-2">
-                        <InstanceStatusBadge phase={inst.phase} />
-                      </td>
-                      <td className="px-3 py-2">
-                        {challengeTitleById.get(inst.challengeId) ?? (
-                          <span className="font-mono text-xs">{inst.challengeId}</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2">
-                        {usernameById.get(inst.userId) ?? (
-                          <span className="font-mono text-xs">{inst.userId}</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 font-mono text-xs">{formatConnection(inst)}</td>
-                      <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
-                        {formatDateTime(inst.expiresAt)}
-                      </td>
-                      <td className="px-3 py-2 font-mono text-xs text-black/60 dark:text-white/60">
-                        {inst.id.slice(0, 8)}…
-                      </td>
-                      <td className="px-3 py-2">
-                        {inst.phase !== "terminated" ? (
-                          <button
-                            type="button"
-                            onClick={() => handleForceDestroy(inst)}
-                            disabled={busy}
-                            className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/40"
-                          >
-                            {busy ? "破棄中..." : "強制破棄"}
-                          </button>
-                        ) : (
-                          <span className="text-xs text-black/40 dark:text-white/40">-</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold">全インスタンス一覧 ({instances.length})</h2>
+          <div
+            role="tablist"
+            aria-label="インスタンス状態フィルタ"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {(
+              [
+                { key: "active", label: "稼働中", count: activeInstances.length },
+                { key: "terminated", label: "終了済み", count: terminatedInstances.length },
+                { key: "all", label: "すべて", count: instances.length },
+              ] as const
+            ).map((tab) => {
+              const selected = instanceFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => handleInstanceFilterChange(tab.key)}
+                  className={
+                    selected
+                      ? "rounded border border-foreground bg-foreground px-3 py-1 text-xs font-medium text-background"
+                      : "rounded border border-black/15 px-3 py-1 text-xs hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
+                  }
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              );
+            })}
           </div>
+        </div>
+        {filteredInstances.length === 0 ? (
+          <p className="text-sm text-black/60 dark:text-white/60">
+            {instances.length === 0
+              ? "インスタンスはありません。"
+              : instanceFilter === "active"
+                ? "稼働中のインスタンスはありません。"
+                : instanceFilter === "terminated"
+                  ? "終了済みのインスタンスはありません。"
+                  : "インスタンスはありません。"}
+          </p>
+        ) : (
+          <>
+            <div className="overflow-x-auto rounded-lg border border-black/10 dark:border-white/15">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-black/10 bg-black/[0.02] text-xs text-black/60 dark:border-white/15 dark:bg-white/[0.03] dark:text-white/60">
+                  <tr>
+                    <th className="px-3 py-2">状態</th>
+                    <th className="px-3 py-2">問題</th>
+                    <th className="px-3 py-2">ユーザー</th>
+                    <th className="px-3 py-2">接続先</th>
+                    <th className="px-3 py-2">有効期限</th>
+                    <th className="px-3 py-2">Instance ID</th>
+                    <th className="px-3 py-2">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-black/10 dark:divide-white/10">
+                  {paginatedInstances.map((inst) => {
+                    const busy = destroyingInstanceId === inst.id;
+                    return (
+                      <tr key={inst.id}>
+                        <td className="px-3 py-2">
+                          <InstanceStatusBadge phase={inst.phase} />
+                        </td>
+                        <td className="px-3 py-2">
+                          {challengeTitleById.get(inst.challengeId) ?? (
+                            <span className="font-mono text-xs">{inst.challengeId}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          {usernameById.get(inst.userId) ?? (
+                            <span className="font-mono text-xs">{inst.userId}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-xs">{formatConnection(inst)}</td>
+                        <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
+                          {formatDateTime(inst.expiresAt)}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-xs text-black/60 dark:text-white/60">
+                          {inst.id.slice(0, 8)}…
+                        </td>
+                        <td className="px-3 py-2">
+                          {inst.phase !== "terminated" ? (
+                            <button
+                              type="button"
+                              onClick={() => handleForceDestroy(inst)}
+                              disabled={busy}
+                              className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/40"
+                            >
+                              {busy ? "破棄中..." : "強制破棄"}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-black/40 dark:text-white/40">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              currentPage={safeInstancesPage}
+              totalItems={filteredInstances.length}
+              pageSize={PAGE_SIZE}
+              onPageChange={setInstancesPage}
+              ariaLabel="インスタンス一覧のページネーション"
+            />
+          </>
         )}
       </section>
 
@@ -482,62 +635,71 @@ export default function AdminDashboardPage() {
         {users.length === 0 ? (
           <p className="text-sm text-black/60 dark:text-white/60">ユーザーはいません。</p>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-black/10 dark:border-white/15">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-black/10 bg-black/[0.02] text-xs text-black/60 dark:border-white/15 dark:bg-white/[0.03] dark:text-white/60">
-                <tr>
-                  <th className="px-3 py-2">ユーザー名</th>
-                  <th className="px-3 py-2">現在のロール</th>
-                  <th className="px-3 py-2">作成日時</th>
-                  <th className="px-3 py-2">ロール変更</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/10 dark:divide-white/10">
-                {users.map((u) => {
-                  const draft = roleDrafts[u.id] ?? u.role;
-                  const unchanged = draft === u.role;
-                  const busy = updatingUserId === u.id;
-                  return (
-                    <tr key={u.id}>
-                      <td className="px-3 py-2 font-medium">{u.username}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{u.role}</td>
-                      <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
-                        {formatDateTime(u.created_at)}
-                      </td>
-                      <td className="px-3 py-2">
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={draft}
-                            onChange={(e) =>
-                              setRoleDrafts((prev) => ({
-                                ...prev,
-                                [u.id]: e.target.value as UserRole,
-                              }))
-                            }
-                            className="rounded border border-black/15 px-2 py-1 text-xs dark:border-white/20 dark:bg-black"
-                          >
-                            {USER_ROLES.map((r) => (
-                              <option key={r} value={r}>
-                                {r}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() => handleRoleChange(u)}
-                            disabled={unchanged || busy}
-                            className="rounded border border-black/15 px-2.5 py-1 text-xs disabled:opacity-40 dark:border-white/20"
-                          >
-                            {busy ? "更新中..." : "変更"}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="overflow-x-auto rounded-lg border border-black/10 dark:border-white/15">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-black/10 bg-black/[0.02] text-xs text-black/60 dark:border-white/15 dark:bg-white/[0.03] dark:text-white/60">
+                  <tr>
+                    <th className="px-3 py-2">ユーザー名</th>
+                    <th className="px-3 py-2">現在のロール</th>
+                    <th className="px-3 py-2">作成日時</th>
+                    <th className="px-3 py-2">ロール変更</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-black/10 dark:divide-white/10">
+                  {paginatedUsers.map((u) => {
+                    const draft = roleDrafts[u.id] ?? u.role;
+                    const unchanged = draft === u.role;
+                    const busy = updatingUserId === u.id;
+                    return (
+                      <tr key={u.id}>
+                        <td className="px-3 py-2 font-medium">{u.username}</td>
+                        <td className="px-3 py-2 font-mono text-xs">{u.role}</td>
+                        <td className="px-3 py-2 text-xs text-black/70 dark:text-white/70">
+                          {formatDateTime(u.created_at)}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={draft}
+                              onChange={(e) =>
+                                setRoleDrafts((prev) => ({
+                                  ...prev,
+                                  [u.id]: e.target.value as UserRole,
+                                }))
+                              }
+                              className="rounded border border-black/15 px-2 py-1 text-xs dark:border-white/20 dark:bg-black"
+                            >
+                              {USER_ROLES.map((r) => (
+                                <option key={r} value={r}>
+                                  {r}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => handleRoleChange(u)}
+                              disabled={unchanged || busy}
+                              className="rounded border border-black/15 px-2.5 py-1 text-xs disabled:opacity-40 dark:border-white/20"
+                            >
+                              {busy ? "更新中..." : "変更"}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              currentPage={safeUsersPage}
+              totalItems={users.length}
+              pageSize={PAGE_SIZE}
+              onPageChange={setUsersPage}
+              ariaLabel="ユーザー一覧のページネーション"
+            />
+          </>
         )}
       </section>
     </div>
